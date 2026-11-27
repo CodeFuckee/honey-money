@@ -669,6 +669,40 @@ async function loadDcaTpMatrix() {
   }
 }
 const dcaModeLabelOf = m => DCA_MODE_OPTIONS.find(o => o.key === m)?.label || m
+// 矩阵标注（2026-11-27 二十七轮）：全表按 中位总收益额 与 平均总收益额
+// 各找最优/最差格——红框=最优、绿框=最差（红好绿坏，沿用涨跌配色）；
+// 实线框=中位总收益额维度、虚线框=平均总收益额维度；并列取首个，空值跳过
+const dcaTpMatrixMarks = computed(() => {
+  const rows = dcaTpMatrix.value?.rows || []
+  const scan = field => {
+    let mx = null, mn = null, mxKey = null, mnKey = null
+    for (const r of rows) for (const c of r.cells) {
+      const v = c[field]
+      if (v == null) continue
+      const k = r.method + '|' + c.tp
+      if (mx == null || v > mx) { mx = v; mxKey = k }
+      if (mn == null || v < mn) { mn = v; mnKey = k }
+    }
+    return { mxKey, mnKey }
+  }
+  const marks = {}
+  const mn = scan('median_profit_amt'), avg = scan('mean_profit_amt')
+  if (mn.mxKey) marks[mn.mxKey] = { ...(marks[mn.mxKey] || {}), medBest: true }
+  if (mn.mnKey) marks[mn.mnKey] = { ...(marks[mn.mnKey] || {}), medWorst: true }
+  if (avg.mxKey) marks[avg.mxKey] = { ...(marks[avg.mxKey] || {}), avgBest: true }
+  if (avg.mnKey) marks[avg.mnKey] = { ...(marks[avg.mnKey] || {}), avgWorst: true }
+  return marks
+})
+function dcaMatrixCellClass(method, tp) {
+  const m = dcaTpMatrixMarks.value[method + '|' + tp]
+  if (!m) return {}
+  return {
+    'tp-mx-best-med': !!m.medBest,
+    'tp-mx-worst-med': !!m.medWorst,
+    'tp-mx-best-avg': !!m.avgBest,
+    'tp-mx-worst-avg': !!m.avgWorst,
+  }
+}
 // 矩阵格点击：一次设定方式+止盈点再统一加载（避免两次联动请求竞态）
 function onDcaMatrixCell(mode, tp) {
   const modeChanged = dcaMode.value !== mode
@@ -3788,7 +3822,7 @@ watch(
                 <!-- 策略×止盈点 总收益额矩阵（2026-11-27 二十六轮）：8 方式 × 8 档，
                      格=中位(主)/平均(副)两行，悬停看率与样本；行头/列头/格点击联动切页面口径 -->
                 <div style="margin-top: 14px" v-if="dcaTpMatrix && dcaTpMatrix.status === 'up' && dcaTpMatrix.rows?.length">
-                  <h3 style="font-size: 14px; margin: 0 0 6px">策略 × 止盈点：总收益额对比<span class="dc-hint" style="margin-left: 6px">每格上=中位总收益额 / 下=平均总收益额，悬停看率与样本 · 点击策略名/止盈点/格子切换页面口径<span v-if="dcaTpMatrixLoading"> · 重算中…</span></span></h3>
+                  <h3 style="font-size: 14px; margin: 0 0 6px">策略 × 止盈点：总收益额对比<span class="dc-hint" style="margin-left: 6px">每格上=中位总收益额 / 下=平均总收益额，悬停看率与样本 · 点击策略名/止盈点/格子切换页面口径 · <span style="color: #c9313d">红框=全表最优</span> / <span style="color: #2a9d5c">绿框=最差</span>（实线=中位总收益额维度、虚线=平均总收益额维度）<span v-if="dcaTpMatrixLoading"> · 重算中…</span></span></h3>
                   <div style="overflow-x: auto">
                     <table class="dca-matrix tp-matrix" style="width: 100%; min-width: 1040px">
                       <thead><tr>
@@ -3806,7 +3840,8 @@ watch(
                               title="点击切换排行/统计到该定投方式"
                               @click="onDcaMatrixCell(row.method, dcaTp)">{{ dcaModeLabelOf(row.method) }}</th>
                           <td v-for="c in row.cells" :key="c.tp"
-                              :class="{ 'tp-mx-active': dcaMode === row.method && dcaTp === c.tp }"
+                              :class="{ 'tp-mx-active': dcaMode === row.method && dcaTp === c.tp,
+                                        ...dcaMatrixCellClass(row.method, c.tp) }"
                               style="cursor: pointer; text-align: right"
                               :title="`中位总收益率 ${pctp(c.median_profit_rate)} · 平均总收益率 ${pctp(c.mean_profit_rate)} · 样本 ${c.count ?? '—'} 只 · 点击切换到 ${dcaModeLabelOf(row.method)} + 止盈 ${dcaTpLabel(c.tp)}`"
                               @click="onDcaMatrixCell(row.method, c.tp)">
@@ -6308,6 +6343,12 @@ body {
 .tp-matrix .tp-mx-med { font-weight: 600; font-variant-numeric: tabular-nums; }
 .tp-matrix .tp-mx-mean { font-size: 11px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
 .tp-matrix th.tp-mx-mode { font-weight: 600; }
+/* 标注（二十七轮）：红框=该维度全表最优、绿框=最差（红好绿坏沿用涨跌
+   配色）；实线=中位总收益额维度、虚线=平均总收益额维度；outline 不挤格宽 */
+.tp-matrix td.tp-mx-best-med { outline: 2px solid #c9313d; outline-offset: -2px; }
+.tp-matrix td.tp-mx-worst-med { outline: 2px solid #2a9d5c; outline-offset: -2px; }
+.tp-matrix td.tp-mx-best-avg { outline: 2px dashed #c9313d; outline-offset: -2px; }
+.tp-matrix td.tp-mx-worst-avg { outline: 2px dashed #2a9d5c; outline-offset: -2px; }
 .tp-chart { width: 100%; height: auto; max-width: 720px; margin: 12px auto 0; display: block; }
 .tp-chart .tp-line { fill: none; stroke: var(--accent); stroke-width: 2; }
 .tp-chart .tp-zero { stroke: #cbd5e1; stroke-width: 1; stroke-dasharray: 4 3; }

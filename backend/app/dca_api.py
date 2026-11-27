@@ -812,11 +812,14 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
 
     def _cell_from_snapshot(r, tp):
         return {"tp": tp, "count": r[2],
+                "median_xirr": r[3], "mean_xirr": r[4],
                 "median_profit_rate": r[9], "mean_profit_rate": r[10],
                 "median_profit_amt": r[11], "mean_profit_amt": r[12]}
 
     def _cell_from_live(r, tp):
         return {"tp": tp, "count": r[1],
+                "median_xirr": round(r[2], 4) if r[2] is not None else None,
+                "mean_xirr": round(r[3], 4) if r[3] is not None else None,
                 "median_profit_rate":
                     round(r[8], 4) if r[8] is not None else None,
                 "mean_profit_rate":
@@ -849,6 +852,8 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
                             cells.append(_cell_from_snapshot(r, tp)
                                          if r is not None else
                                          {"tp": tp, "count": None,
+                                          "median_xirr": None,
+                                          "mean_xirr": None,
                                           "median_profit_rate": None,
                                           "mean_profit_rate": None,
                                           "median_profit_amt": None,
@@ -886,6 +891,8 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
                         cells.append(_cell_from_live(r, tp)
                                      if r is not None else
                                      {"tp": tp, "count": None,
+                                      "median_xirr": None,
+                                      "mean_xirr": None,
                                       "median_profit_rate": None,
                                       "mean_profit_rate": None,
                                       "median_profit_amt": None,

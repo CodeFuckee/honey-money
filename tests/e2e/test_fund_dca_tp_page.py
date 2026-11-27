@@ -25,6 +25,8 @@
 - E2E-497 排行表总收益率/总收益额列（2026-11-27）：行值渲染、额=率×投入。
 - E2E-498 策略×止盈点总收益额矩阵（2026-11-27 二十六轮）：8 行渲染、格
   中位+平均两行、当前口径格高亮、点格/行头联动切方式与止盈点。
+- E2E-499 矩阵最优/最差标注（2026-11-27 二十七轮）：红框最优/绿框最差、
+  实线=中位总收益额维度、虚线=平均总收益额维度、双标叠加断言。
 运行：python -m pytest tests/e2e/test_fund_dca_tp_page.py
 """
 
@@ -103,11 +105,15 @@ TP_THRESHOLDS_8 = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4]
 
 
 def _mx_cell(tp, i):
+    # 平均总收益额反序（5% 列最高 → i=0）：与中位金额最优列（i=7）错开，
+    # 使 amount 行首格双标（中位金额最差绿实线 + 平均金额最优红虚线）
     return {"tp": tp, "count": 14000,
+            "median_xirr": 0.18 - i * 0.012,
+            "mean_xirr": 0.15 - i * 0.01,
             "median_profit_rate": 0.10 + i * 0.01,
             "mean_profit_rate": 0.08 + i * 0.008,
             "median_profit_amt": 5000 + i * 1200,
-            "mean_profit_amt": 4800 + i * 1100}
+            "mean_profit_amt": 12000 - i * 1000}
 
 
 TP_MATRIX_BODY = {
@@ -472,10 +478,11 @@ class TestDcaTp:
         open_dca(page, frontend_port)
         tb = page.locator(".tp-matrix tbody tr")
         expect(tb).to_have_count(8, timeout=10_000)
-        # 等额定投行（首行）20% 格：中位 8,600 元 / 平均 8,100 元，当前口径高亮
+        # 等额定投行（首行）20% 格：中位 8,600 元 / 平均 9,000 元（反序
+        # 12000−3×1000），当前口径高亮
         c20 = tb.nth(0).locator("td").nth(3)
         expect(c20).to_contain_text("8,600 元")
-        expect(c20).to_contain_text("平均 8,100 元")
+        expect(c20).to_contain_text("平均 9,000 元")
         expect(c20).to_have_class(re.compile("tp-mx-active"))
         # 点「盈亏阶梯即停」行 30% 格（td 序 5）→ 请求带 method+tp，高亮转移
         stop30 = tb.filter(has_text="盈亏阶梯即停").locator("td").nth(5)
@@ -496,3 +503,23 @@ class TestDcaTp:
         qs = parse_qs(urlparse(list_calls[-1]).query)
         assert qs["method"] == ["share"], list_calls[-1]
         assert qs["tp"] == ["0.3"], list_calls[-1]
+
+    def test_matrix_best_worst_marks(self, servers, page, mock_dca, mock_tp):
+        """E2E-499（二十七轮）：矩阵标注全表最优/最差格——红框=最优、
+        绿框=最差；实线=中位总收益额维度、虚线=平均总收益额维度；中位与
+        平均最优错列时 amount 行首格双标（中位最差+平均最优）。"""
+        _, frontend_port = servers
+        open_dca(page, frontend_port)
+        legend = page.locator("h3", has_text="策略 × 止盈点：总收益额对比")
+        expect(legend).to_contain_text("红框=全表最优", timeout=10_000)
+        expect(legend).to_contain_text("绿框=最差")
+        # mock：中位金额单调增（40% 列最优 / 5% 列最差）、平均金额反序
+        # （5% 列最优 / 40% 列最差）→ amount 行首格 = 中位最差（绿实线）+
+        # 平均最优（红虚线）
+        c5 = page.locator(".tp-matrix tbody tr").nth(0).locator("td").nth(0)
+        expect(c5).to_have_class(re.compile("tp-mx-worst-med"))
+        expect(c5).to_have_class(re.compile("tp-mx-best-avg"))
+        # amount 行尾格（40%）= 中位最优（红实线）+ 平均最差（绿虚线）
+        c40 = page.locator(".tp-matrix tbody tr").nth(0).locator("td").nth(7)
+        expect(c40).to_have_class(re.compile("tp-mx-best-med"))
+        expect(c40).to_have_class(re.compile("tp-mx-worst-avg"))

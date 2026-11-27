@@ -739,7 +739,8 @@ class TestTpMatrix:
 
     def test_matrix_snapshot_assembles_8x8(self, client, monkeypatch):
         """快照满 8×8：单条 SQL 拉 equity=TRUE 切片组装矩阵——行序=引擎
-        方式顺序、格序=八档阈值、金额/率四键透传、source/computed_at 透传。"""
+        方式顺序、格序=八档阈值、金额/率四键+年化中位均值透传、
+        source/computed_at 透传。"""
         import app.dca_api as dca_mod
         from app.dca_backtest import DCA_METHODS, TP_THRESHOLDS
         conn = _ListDispatchConn((None,), rows=self._snap_body())
@@ -760,6 +761,10 @@ class TestTpMatrix:
         assert cell["mean_profit_amt"] == 11650.0
         assert cell["median_profit_rate"] == 0.11
         assert cell["mean_profit_rate"] == 0.09
+        # 年化中位/均值透传（_snap_row 位置 3/4：0.12/0.10）——前端标注
+        # 年化维度最优/最差格的数据源（2026-11-27 二十七轮）
+        assert cell["median_xirr"] == 0.12
+        assert cell["mean_xirr"] == 0.10
         assert cell["count"] == 15029
         # 只发一条快照查询（不落百万行现算）
         assert len(conn.executed) == 1
@@ -789,7 +794,7 @@ class TestTpMatrix:
             q for q, _ in conn.executed if "GROUP BY tp" in q)
 
     def test_matrix_live_row_values_rounded(self, client, monkeypatch):
-        """现算格值圆整与快照同精度（率 4 位 / 金额 2 位）。"""
+        """现算格值圆整与快照同精度（率/年化 4 位 / 金额 2 位）。"""
         import app.dca_api as dca_mod
         conn = _ListDispatchConn(
             (None,), rows=[self._live_row(tp=t) for t in
@@ -802,6 +807,9 @@ class TestTpMatrix:
         assert cell["mean_profit_rate"] == 0.2222
         assert cell["median_profit_amt"] == 12345.68
         assert cell["mean_profit_amt"] == 23456.79
+        # 年化中位/均值（_live_row 位置 2/3：0.1235/0.2346）
+        assert cell["median_xirr"] == 0.1235
+        assert cell["mean_xirr"] == 0.2346
         assert cell["count"] == 15029
         assert cell["tp"] == 0.20
 
