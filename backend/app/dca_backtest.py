@@ -321,6 +321,11 @@ def _finalize_tp_state(st: dict, dates: pd.DatetimeIndex, adj: np.ndarray,
         "final_value": round(invested_total + profit, 2),
         "profit_rate": profit / invested_total if invested_total > 0 else None,
         "xirr": xirr(st["flows"]) if span >= min_span_days else None,
+        # 已落袋收益（2026-11-28）：Σ已止盈轮次净落袋（回款−投入，含费），
+        # 不含当前持仓浮盈浮亏、从未止盈为 0。逐费率口径状态机独立累计——
+        # 外扣费率不同 → 累积份额不同 → 止盈触发日漂移 → 各口径轮次可以
+        # 不同，结果表必须逐口径直出落库（SQL 事后派生无法精确还原）
+        "realized": round(st["realized"], 2),
         "last_tp": str(last_tp.date()) if last_tp is not None else None,
         "cur_invested": cur_invested,
         "cur_profit_rate": cur_pr,
@@ -423,6 +428,12 @@ def run_backtest_tp(nav: pd.DataFrame, basic: pd.DataFrame,
                         p_res["nom"], "cur_profit_rate")
                     row["full_cur_xirr_nom"] = _or_none(p_res["nom"],
                                                         "cur_xirr")
+                    # 已落袋收益三口径（2026-11-28，逐费率状态机直出）
+                    row["full_realized"] = _or_none(p_res["gross"], "realized")
+                    row["full_realized_disc"] = _or_none(p_res["disc"],
+                                                         "realized")
+                    row["full_realized_nom"] = _or_none(p_res["nom"],
+                                                        "realized")
             rows.append(row)
             # w10 三口径轮次明细全量入库（与旧表同一窗口口径）
             for fee_name in ("gross", "disc", "nom"):
@@ -885,7 +896,7 @@ def _timing_risk_rows(nav: pd.DataFrame, alive_by_code: dict,
 # 代码）时手动 bump**；参数常量（方法清单/止盈档位/费率表/回撤梯度等）由
 # engine_version() 自动纳入哈希（调用时读模块全局，改源码即变），改动即
 # 自动全量，不依赖人的记性。
-ENGINE_VERSION_BASE = "2026-11-24.1"
+ENGINE_VERSION_BASE = "2026-11-28.1"   # 二十八轮：结果行新增 realized 三口径
 
 
 def engine_version(*extra) -> str:

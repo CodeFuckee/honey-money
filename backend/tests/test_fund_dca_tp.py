@@ -180,6 +180,59 @@ class TestRunBacktestTp:
                 assert r["w10_rounds"] == 0
                 assert r["w10_xirr"] == pytest.approx(0.0)
 
+    def test_realized_output_matches_rounds_sum(self):
+        """引擎输出 full_realized{,sfx} ≡ Σ已止盈轮次 net_profit（2026-11-28
+        二十八轮「截止最近止盈点的已落袋收益」）：realized 由各费率口径
+        状态机独立累计——外扣费率不同 → 累积份额不同 → 止盈触发日不同 →
+        各口径轮次数可以不同（SQL 事后派生无法精确还原，必须引擎直出）。
+        本夹具 420 天 <10 年 → w10 轮次行 ≡ full 窗口；从未止盈基金
+        realized 恒 0（浮盈浮亏不进落袋）。"""
+        from app import dca_backtest as mod
+        dates = pd.date_range("2024-01-01", periods=420, freq="D")
+        up = np.cumprod(1.0 + np.full(420, 0.0025))     # 上行：多轮止盈
+        down = np.cumprod(1.0 - np.full(420, 0.001))    # 下行：从未止盈
+        navs = []
+        for i, d in enumerate(dates):
+            navs.append(("000001", d, round(float(up[i]), 6),
+                         round(float(up[i]), 6), 0.25))
+            navs.append(("000003", d, round(float(down[i]), 6),
+                         round(float(down[i]), 6), -0.1))
+        nav = pd.DataFrame(navs, columns=["code", "nav_date", "unit_nav",
+                                          "accum_nav", "pct_chg"])
+        basic = pd.DataFrame(
+            {"name": {"000001": "成长先锋混合A", "000003": "跌跌不休混合A"},
+             "fund_type": {"000001": "混合型-偏股", "000003": "混合型-偏股"},
+             "delisted": {"000001": False, "000003": False}})
+        scale_map = {"000001": {"scale_yi": 12.5, "scale_date": "2026-09-30"},
+                     "000003": {"scale_yi": 3.2, "scale_date": "2026-09-30"}}
+        rows, rounds = mod.run_backtest_tp(nav, basic, scale_map)
+        pocketed, n_rounds = {}, {}
+        for code, _method, tp, fee, _seq, *_ev in rounds:
+            key = (code, tp, fee)
+            pocketed[key] = pocketed.get(key, 0.0) + _ev[-1]  # 末位 net_profit
+            n_rounds[key] = n_rounds.get(key, 0) + 1
+        n_checked = 0
+        for r in rows:
+            for sfx, fee in (("", "gross"), ("_disc", "disc"),
+                             ("_nom", "nom")):
+                got = r[f"full_realized{sfx}"]
+                assert got is not None
+                if r["code"] == "000003":
+                    assert r["full_rounds"] == 0
+                    assert got == 0.0        # 浮亏不进落袋
+                else:
+                    want = pocketed.get((r["code"], r["tp"], fee), 0.0)
+                    assert got == pytest.approx(want, abs=0.2), \
+                        (r["code"], r["tp"], fee, sfx, got, want)
+                    n_checked += 1
+        assert n_checked >= 8
+        # 口径漂移实证锚：外扣费率不同让止盈触发日漂移 → 至少一档
+        # gross 与 nom 轮次数不同（费率口径独立状态机的存在理由）
+        diff = [tp for tp in mod.TP_THRESHOLDS
+                if n_rounds.get(("000001", tp, "gross"), 0)
+                != n_rounds.get(("000001", tp, "nom"), 0)]
+        assert diff, n_rounds
+
 
 # ===== run_full_backtest_tp：日更编排（修 use-before-def + 风险行产出） =====
 
@@ -240,6 +293,10 @@ def _tp_row(code="000001", tp=0.15):
          "full_cur_profit_rate_nom": None,
          "full_cur_xirr": None, "full_cur_xirr_disc": None,
          "full_cur_xirr_nom": None,
+         # 已落袋收益三口径（2026-11-28；本 fixture 不关心取值，仅保列
+         # 齐全防 import_tp_rows KeyError）
+         "full_realized": None, "full_realized_disc": None,
+         "full_realized_nom": None,
          "tp": tp, "method": "amount"}
     return r
 
@@ -338,12 +395,13 @@ class AggCursor(FakeCursor):
 
 
 def _agg_row(tp=0.20):
-    """单遍聚合查询的一行（34 元组：tp + 三费用块各 11 列，块序 gross /
+    """单遍聚合查询的一行（40 元组：tp + 三费用块各 13 列，块序 gross /
     disc / nom 同 _TP_COMPARE_AGG_SQL；三块取值互异防跨块错位混过——
     生产首跑曾因恒取 gross 块给三口径标签，桩行列数不足旧形状漏过）。
     列内序：count / 年化中位 / 年化均值 / 正收益占比 / 成功率 / 平均轮次 /
-    平均间隔 / 总收益率中位 / 总收益率均值 / 总收益额中位 / 总收益额均值
-    （总收益四列 2026-11-27 加入，金额 = 总收益率 × 总投入）。"""
+    平均间隔 / 总收益率中位 / 总收益率均值 / 总收益额中位 / 总收益额均值 /
+    已落袋收益额中位 / 已落袋收益额均值（总收益四列 2026-11-27、已落袋
+    两列 2026-11-28 加入，后者 = 总收益 − 当前持仓浮盈浮亏）。"""
     def blk(base):
         return (15029,                       # count
                 0.12345612345 + base,        # 中位（全史年化）
@@ -355,7 +413,9 @@ def _agg_row(tp=0.20):
                 0.5678912345 + base,         # 总收益率中位
                 0.6789123456 + base,         # 总收益率均值
                 12345.678901 + base,         # 总收益额中位
-                23456.789012 + base)         # 总收益额均值
+                23456.789012 + base,         # 总收益额均值
+                34567.890123 + base,         # 已落袋收益额中位
+                45678.901234 + base)         # 已落袋收益额均值
     return (tp,) + blk(0.0) + blk(0.02) + blk(0.04)
 
 
@@ -396,6 +456,12 @@ class TestTpCompareSnapshot:
                        in s for s in aggs)
             assert all(f"avg(full_profit_rate{sfx} * full_invested)"
                        in s for s in aggs)
+        # 已落袋收益额两聚合（2026-11-28）：引擎直出的 full_realized{sfx}
+        # 存储列中位/均值，门沿用年化不漂移
+        for sfx in ("", "_disc", "_nom"):
+            assert all("percentile_cont(0.5) WITHIN GROUP "
+                       f"(ORDER BY full_realized{sfx})" in s for s in aggs), sfx
+            assert all(f"avg(full_realized{sfx})" in s for s in aggs), sfx
         # 口径锚点不漂移：总收益聚合的门仍是年化非空，不得换成按收益过滤
         assert all("FILTER (WHERE full_profit_rate" not in s for s in aggs)
         assert all("FROM fund_dca_tp_result" in s for s in aggs)
@@ -426,7 +492,9 @@ class TestTpCompareSnapshot:
                     round(0.5678912345 + base, 4),
                     round(0.6789123456 + base, 4),
                     round(12345.678901 + base, 2),
-                    round(23456.789012 + base, 2))
+                    round(23456.789012 + base, 2),
+                    round(34567.890123 + base, 2),
+                    round(45678.901234 + base, 2))
 
         assert blk_want(0.0, "gross") in rows
         assert blk_want(0.02, "disc") in rows
@@ -436,7 +504,8 @@ class TestTpCompareSnapshot:
                 round(0.34567812345, 4), round(0.45678912345, 4),
                 round(1.931612345, 2), round(703.14159265, 1),
                 round(0.5678912345, 4), round(0.6789123456, 4),
-                round(12345.678901, 2), round(23456.789012, 2))
+                round(12345.678901, 2), round(23456.789012, 2),
+                round(34567.890123, 2), round(45678.901234, 2))
         assert want in rows
 
     def test_rebuild_empty_table_still_replaces(self):
@@ -457,6 +526,32 @@ class TestTpCompareSnapshot:
                     "median_profit_amt", "mean_profit_amt"):
             assert (f"ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION"
                     in _TP_COMPARE_DDL)
+
+    def test_compare_ddl_adds_realized_columns(self):
+        """已落袋收益两列幂等扩列（2026-11-28 二十八轮）：存量快照表
+        ALTER 补列，重建前旧行为 NULL → API 快照路径透传 NULL 前端显 —，
+        夜更/手动 rebuild_tp_compare 后自愈（同总收益四列先例）。"""
+        from app.dca_store import _TP_COMPARE_DDL
+        for col in ("median_realized_amt", "mean_realized_amt"):
+            assert (f"ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION"
+                    in _TP_COMPARE_DDL)
+
+    def test_tp_result_ddl_and_cols_add_realized(self):
+        """结果表三列（2026-11-28）：引擎直出 full_realized/_disc/_nom——
+        外扣费率不同 → 累积份额不同 → 止盈触发日漂移 → 各费率口径轮次
+        可以不同，SQL 事后派生无法精确还原（gross 的 final_value/
+        cur_invested 不含 disc/nom 口径信息），必须引擎逐口径直出落库。
+        CREATE TABLE 与存量表幂等 ALTER 双写 + _TP_COLS 尾部三键
+        （INSERT 列清单逐 key 取值，漏键即 KeyError 挡在测试）。"""
+        from app.dca_store import TP_DDL, _COLS, _TP_COLS
+        for col in ("full_realized", "full_realized_disc",
+                    "full_realized_nom"):
+            assert f"{col} DOUBLE PRECISION" in TP_DDL, col
+            assert (f"ADD COLUMN IF NOT EXISTS {col} DOUBLE PRECISION"
+                    in TP_DDL), col
+        assert _COLS[-3:] == ["full_realized", "full_realized_disc",
+                              "full_realized_nom"]
+        assert _TP_COLS == ["tp", "method"] + _COLS
 
 
 # ===== API：/api/funds/dca/tp 三端点契约 =====
@@ -584,19 +679,22 @@ class TestDcaTpRoutes:
         assert "w10_xirr" not in cmp_sql[0]   # 退役列不得残留
 
     def _snap_row(self, tp=0.20):
-        """快照表一行（13 元组：7 聚合列已圆整 + 总收益四列 + computed_at），
-        列序同 _TP_COMPARE_SNAP_SQL（与现算行前 12 列同序，末列为快照时间）。"""
+        """快照表一行（15 元组：7 聚合列已圆整 + 总收益四列 + 已落袋两列 +
+        computed_at），列序同 _TP_COMPARE_SNAP_SQL（与现算行前 14 列同序，
+        末列为快照时间）。"""
         import datetime as dtm
         return (tp, 15029, 0.1235, 0.2346, 0.3457, 0.4568, 1.93, 703.1,
                 0.1111, 0.2222, 12345.67, 23456.78,
+                34567.89, 45678.90,
                 dtm.datetime(2026, 11, 25, 12, 0, 0,
                              tzinfo=dtm.timezone.utc))
 
     def _live_row(self, tp=0.20):
-        """现算聚合一行（13 元组：tp + count + 11 聚合列，总收益列未圆整），
-        列序同 /api/funds/dca/tp/compare 现算 SQL。"""
+        """现算聚合一行（15 元组：tp + count + 13 聚合列，总收益/已落袋列
+        未圆整），列序同 /api/funds/dca/tp/compare 现算 SQL。"""
         return (tp, 15029, 0.1235, 0.2346, 0.3457, 0.4568, 1.93, 703.1,
-                0.111123, 0.222234, 12345.678, 23456.789)
+                0.111123, 0.222234, 12345.678, 23456.789,
+                34567.8912, 45678.9015)
 
     def test_compare_snapshot_hit_skips_live_sql(self, client, monkeypatch):
         """快照满八档：只查 fund_dca_tp_compare 一条 SQL（不落百万行现算），
@@ -622,11 +720,15 @@ class TestDcaTpRoutes:
         assert r["mean_profit_rate"] == 0.2222
         assert r["median_profit_amt"] == 12345.67
         assert r["mean_profit_amt"] == 23456.78
+        assert r["median_realized_amt"] == 34567.89
+        assert r["mean_realized_amt"] == 45678.90
         assert len(conn.executed) == 1 and "GROUP BY tp" not in conn.executed[0]
         assert "fund_dca_tp_compare" in conn.executed[0]
-        # 快照查询带总收益四列（列序扩员后旧 9 元组查询不得回潮）
+        # 快照查询带总收益四列 + 已落袋两列（列序扩员后旧 9 元组查询不得回潮）
         assert "median_profit_rate" in conn.executed[0]
         assert "mean_profit_amt" in conn.executed[0]
+        assert "median_realized_amt" in conn.executed[0]
+        assert "mean_realized_amt" in conn.executed[0]
 
     def test_compare_snapshot_incomplete_falls_back_live(self,
                                                          client, monkeypatch):
@@ -691,16 +793,41 @@ class TestDcaTpRoutes:
         assert r["median_profit_amt"] == 12345.68
         assert r["mean_profit_amt"] == 23456.79
 
+    def test_compare_live_sql_has_realized_aggregates(self, client,
+                                                      monkeypatch):
+        """现算 SQL 形状（2026-11-28）：已落袋收益额两聚合（引擎直出列
+        full_realized{sfx}，随费用口径带后缀）进 GROUP BY tp 查询。"""
+        import app.dca_api as dca_mod
+        conn = FakeConnOne((None,), rows=[self._live_row()])
+        _patch_connect(monkeypatch, dca_mod, conn)
+        resp = client.get("/api/funds/dca/tp/compare", params={"fee": "nom"})
+        assert resp.status_code == 200
+        cmp_sql = [s for s in conn.executed if "GROUP BY tp" in s][0]
+        assert ("percentile_cont(0.5) WITHIN GROUP "
+                "(ORDER BY full_realized_nom)") in cmp_sql
+        assert "avg(full_realized_nom)" in cmp_sql
+
+    def test_compare_live_row_maps_realized_keys(self, client, monkeypatch):
+        """现算行映射（2026-11-28）：已落袋两键输出并按金额 2 位圆整。"""
+        import app.dca_api as dca_mod
+        conn = FakeConnOne((None,), rows=[self._live_row()])
+        _patch_connect(monkeypatch, dca_mod, conn)
+        resp = client.get("/api/funds/dca/tp/compare", params={"fee": "nom"})
+        assert resp.status_code == 200
+        r = resp.json()["rows"][0]
+        assert r["median_realized_amt"] == 34567.89
+        assert r["mean_realized_amt"] == 45678.9
+
 
 # ===== 策略×止盈点 总收益额矩阵端点（2026-11-27 二十六轮） =====
 
 class TestTpMatrix:
     def _snap_row(self, method="share", tp=0.20, amt_med=17000.0,
-                  amt_mean=16400.0):
-        """快照表一行（14 元组，列序同 _TP_MATRIX_SNAP_SQL：method 打头）。"""
+                  amt_mean=16400.0, rz_med=2500.0, rz_mean=2400.0):
+        """快照表一行（16 元组，列序同 _TP_MATRIX_SNAP_SQL：method 打头）。"""
         import datetime as dtm
         return (method, tp, 15029, 0.12, 0.10, 0.5, 0.7, 2.0, 700.0,
-                0.11, 0.09, amt_med, amt_mean,
+                0.11, 0.09, amt_med, amt_mean, rz_med, rz_mean,
                 dtm.datetime(2026, 11, 27, 12, 0, 0, tzinfo=dtm.timezone.utc))
 
     def _snap_body(self, methods=None, tps=None):
@@ -712,13 +839,15 @@ class TestTpMatrix:
             for i, tp in enumerate(ts):
                 rows.append(self._snap_row(
                     method=m, tp=tp,
-                    amt_med=9000 + i * 1000, amt_mean=8800 + i * 950))
+                    amt_med=9000 + i * 1000, amt_mean=8800 + i * 950,
+                    rz_med=2000 + i * 300, rz_mean=1800 + i * 250))
         return rows
 
-    def _live_row(self, tp=0.20, amt_med=12345.678, amt_mean=23456.789):
-        """现算聚合一行（12 元组，列序同 _TP_COMPARE_SQL）。"""
+    def _live_row(self, tp=0.20, amt_med=12345.678, amt_mean=23456.789,
+                  rz_med=34567.8912, rz_mean=45678.9015):
+        """现算聚合一行（14 元组，列序同 _TP_COMPARE_SQL）。"""
         return (tp, 15029, 0.1235, 0.2346, 0.3457, 0.4568, 1.93, 703.1,
-                0.111123, 0.222234, amt_med, amt_mean)
+                0.111123, 0.222234, amt_med, amt_mean, rz_med, rz_mean)
 
     def test_matrix_registered_and_degrades(self, client, monkeypatch):
         """PG 不可达：仍 200，status=down 空形状（降级契约同 compare）。"""
@@ -761,6 +890,9 @@ class TestTpMatrix:
         assert cell["mean_profit_amt"] == 11650.0
         assert cell["median_profit_rate"] == 0.11
         assert cell["mean_profit_rate"] == 0.09
+        # 已落袋两键（2026-11-28）：2000+3×300 / 1800+3×250
+        assert cell["median_realized_amt"] == 2900.0
+        assert cell["mean_realized_amt"] == 2550.0
         # 年化中位/均值透传（_snap_row 位置 3/4：0.12/0.10）——前端标注
         # 年化维度最优/最差格的数据源（2026-11-27 二十七轮）
         assert cell["median_xirr"] == 0.12
@@ -807,11 +939,65 @@ class TestTpMatrix:
         assert cell["mean_profit_rate"] == 0.2222
         assert cell["median_profit_amt"] == 12345.68
         assert cell["mean_profit_amt"] == 23456.79
+        # 已落袋两键（2026-11-28）：金额 2 位圆整
+        assert cell["median_realized_amt"] == 34567.89
+        assert cell["mean_realized_amt"] == 45678.9
         # 年化中位/均值（_live_row 位置 2/3：0.1235/0.2346）
         assert cell["median_xirr"] == 0.1235
         assert cell["mean_xirr"] == 0.2346
         assert cell["count"] == 15029
         assert cell["tp"] == 0.20
+
+    def test_matrix_missing_cell_has_null_realized(self, client, monkeypatch):
+        """缺格占位（快照不满 8×8 回落现算后仍缺档）：已落袋两键恒在场且
+        为 None——前端显 — 不抛 KeyError。"""
+        import app.dca_api as dca_mod
+        conn = _ListDispatchConn(
+            (None,), rows=[self._live_row(tp=t) for t in
+                           (0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35)])
+        _patch_connect(monkeypatch, dca_mod, conn)
+        resp = client.get("/api/funds/dca/tp/matrix", params={"fee": "nom"})
+        assert resp.status_code == 200
+        cell = resp.json()["rows"][0]["cells"][7]     # 40% 档缺
+        assert cell["tp"] == 0.40
+        assert cell["median_profit_amt"] is None
+        assert cell["median_realized_amt"] is None
+        assert cell["mean_realized_amt"] is None
+
+    def test_matrix_snapshot_query_error_rolls_back_and_falls_back(
+            self, client, monkeypatch):
+        """快照查询失败（部署窗口缺列/缺表）必须先回滚事务再回落现算：
+        psycopg 非自动提交下快照查询抛错会把同一连接的事务置 aborted，
+        不回滚则后续现算查询全部 InFailedSqlTransaction → 整端点 down
+        （2026-11-28 生产预览实证：旧代码快照缺表时同样中招，属既有
+        降级契约缺口，加列窗口使其必现）。"""
+        import psycopg
+        import app.dca_api as dca_mod
+
+        class SnapPoisonConn(_ListDispatchConn):
+            def __init__(self, stats_row, rows=None):
+                super().__init__(stats_row, rows=rows)
+                self.rolled_back = 0
+
+            def execute(self, query, params=None):
+                if "fund_dca_tp_compare" in query:
+                    raise psycopg.errors.UndefinedColumn(
+                        "column does not exist")
+                self.executed.append((query, params))
+
+            def rollback(self):
+                self.rolled_back += 1
+
+        conn = SnapPoisonConn(
+            (None,), rows=[self._live_row(tp=t) for t in
+                           (0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40)])
+        _patch_connect(monkeypatch, dca_mod, conn)
+        resp = client.get("/api/funds/dca/tp/matrix", params={"fee": "nom"})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "up" and body["source"] == "live"
+        assert body["rows"][0]["cells"][3]["median_realized_amt"] == 34567.89
+        assert conn.rolled_back >= 1               # 事务已解毒
 
     def test_compare_equity_pool_includes_commodity(self):
         """对比池口径（2026-11-15 用户确认）：权益 8 类 + QDII-商品 + 商品。"""

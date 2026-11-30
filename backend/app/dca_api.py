@@ -528,7 +528,9 @@ SELECT tp, count(*),
        percentile_cont(0.5) WITHIN GROUP (ORDER BY {pr}),
        avg({pr}),
        percentile_cont(0.5) WITHIN GROUP (ORDER BY {pr} * {inv}),
-       avg({pr} * {inv})
+       avg({pr} * {inv}),
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY {rz}),
+       avg({rz})
 FROM fund_dca_tp_result
 WHERE alive AND method = %s AND {fx} IS NOT NULL{equity_clause}
 GROUP BY tp ORDER BY tp
@@ -544,7 +546,8 @@ _TP_COMPARE_SNAP_SQL = """
 SELECT tp, sample_count, median, mean, positive_share, success_share,
        avg_rounds, avg_gap_days,
        median_profit_rate, mean_profit_rate,
-       median_profit_amt, mean_profit_amt, computed_at
+       median_profit_amt, mean_profit_amt,
+       median_realized_amt, mean_realized_amt, computed_at
 FROM fund_dca_tp_compare
 WHERE method = %s AND equity = %s AND fee = %s ORDER BY tp
 """
@@ -696,7 +699,9 @@ def fetch_dca_tp_compare(dsn: str, *, fee: str = "nom", equity: bool = True,
 
     每阈值一行：样本数 / 年化中位与均值 / 正收益占比 / 止盈成功率
     （轮次>0 占比）/ 平均轮次 / 平均止盈间隔 / 全史总收益率中位与均值 /
-    总收益额中位与均值（额=率×总投入，总投入与费率无关，2026-11-27）。
+    总收益额中位与均值（额=率×总投入，总投入与费率无关，2026-11-27）/
+    已落袋收益额中位与均值（截止最近止盈点的 Σ已止盈轮次净落袋，不含
+    当前持仓浮盈浮亏、从未止盈为 0，2026-11-28）。
     fee 切换口径（gross/disc/nom），equity=False 切全市场对照，
     method 切定投方式（DCA_METHODS）。
 
@@ -712,7 +717,9 @@ def fetch_dca_tp_compare(dsn: str, *, fee: str = "nom", equity: bool = True,
     cols = {"fx": f"full_xirr{suffix}",
             "wr": f"w10_rounds{suffix}", "fr": f"full_rounds{suffix}",
             "gap": f"gap_avg_days{suffix}",
-            "pr": f"full_profit_rate{suffix}", "inv": "full_invested"}
+            "pr": f"full_profit_rate{suffix}", "inv": "full_invested",
+            # 已落袋收益额（2026-11-28，引擎直出列，随费率口径带后缀）
+            "rz": f"full_realized{suffix}"}
 
     def _snap_rows_to_out(snap):
         return [{"tp": r[0], "count": r[1],
@@ -720,7 +727,8 @@ def fetch_dca_tp_compare(dsn: str, *, fee: str = "nom", equity: bool = True,
                  "positive_share": r[4], "success_share": r[5],
                  "avg_rounds": r[6], "avg_gap_days": r[7],
                  "median_profit_rate": r[8], "mean_profit_rate": r[9],
-                 "median_profit_amt": r[10], "mean_profit_amt": r[11]}
+                 "median_profit_amt": r[10], "mean_profit_amt": r[11],
+                 "median_realized_amt": r[12], "mean_realized_amt": r[13]}
                 for r in snap]
 
     def run():
@@ -735,7 +743,7 @@ def fetch_dca_tp_compare(dsn: str, *, fee: str = "nom", equity: bool = True,
         except psycopg.Error:
             snap = None
         if snap is not None and len(snap) == len(TP_THRESHOLDS):
-            computed = max((r[12] for r in snap if r[12] is not None),
+            computed = max((r[14] for r in snap if r[14] is not None),
                            default=None)
             return {"status": "up", "fee": fee_val, "method": method_val,
                     "equity": bool(equity), "source": "snapshot",
@@ -755,6 +763,7 @@ def fetch_dca_tp_compare(dsn: str, *, fee: str = "nom", equity: bool = True,
                             .replace("{gap}", cols["gap"])
                             .replace("{pr}", cols["pr"])
                             .replace("{inv}", cols["inv"])
+                            .replace("{rz}", cols["rz"])
                             .replace("{equity_clause}", eq_clause), params)
                 rows = cur.fetchall()
         out = []
@@ -775,6 +784,10 @@ def fetch_dca_tp_compare(dsn: str, *, fee: str = "nom", equity: bool = True,
                     round(r[10], 2) if r[10] is not None else None,
                 "mean_profit_amt":
                     round(r[11], 2) if r[11] is not None else None,
+                "median_realized_amt":
+                    round(r[12], 2) if r[12] is not None else None,
+                "mean_realized_amt":
+                    round(r[13], 2) if r[13] is not None else None,
             })
         return {"status": "up", "fee": fee_val, "method": method_val,
                 "equity": bool(equity), "source": "live", "computed_at": None,
@@ -792,7 +805,8 @@ _TP_MATRIX_SNAP_SQL = """
 SELECT method, tp, sample_count, median, mean, positive_share, success_share,
        avg_rounds, avg_gap_days,
        median_profit_rate, mean_profit_rate,
-       median_profit_amt, mean_profit_amt, computed_at
+       median_profit_amt, mean_profit_amt,
+       median_realized_amt, mean_realized_amt, computed_at
 FROM fund_dca_tp_compare
 WHERE equity = %s AND fee = %s
 """
@@ -801,11 +815,13 @@ WHERE equity = %s AND fee = %s
 def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
     """策略×止盈点 总收益额矩阵（8 方式 × 8 档，权益类+商品池）。
 
-    每格：样本数 / 中位与平均总收益率 / 中位与平均总收益额（快照行直接
-    透传，已按现算精度圆整）。快照满 8×8 优先（毫秒级）；不满整表回落
-    现算——循环每方式执行 compare 同款聚合 SQL（一次一个 method，
-    GROUP BY tp）。行序=DCA_METHODS、格序=TP_THRESHOLDS。fee 白名单同
-    compare（乱值回落 nom）。降级契约同族：PG 不可达 → 200 status=down。
+    每格：样本数 / 中位与平均总收益率 / 中位与平均总收益额 / 中位与平均
+    已落袋收益额（快照行直接透传，已按现算精度圆整；已落袋=截止最近
+    止盈点的 Σ已止盈轮次净落袋，2026-11-28）。快照满 8×8 优先（毫秒级）；
+    不满整表回落现算——循环每方式执行 compare 同款聚合 SQL（一次一个
+    method，GROUP BY tp）。行序=DCA_METHODS、格序=TP_THRESHOLDS。fee
+    白名单同 compare（乱值回落 nom）。降级契约同族：PG 不可达 →
+    200 status=down。
     """
     fee_val = fee if fee in _FEE_XIRR_COL else "nom"
     suffix = _LIST_FEE_SUFFIX[fee_val]
@@ -814,7 +830,8 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
         return {"tp": tp, "count": r[2],
                 "median_xirr": r[3], "mean_xirr": r[4],
                 "median_profit_rate": r[9], "mean_profit_rate": r[10],
-                "median_profit_amt": r[11], "mean_profit_amt": r[12]}
+                "median_profit_amt": r[11], "mean_profit_amt": r[12],
+                "median_realized_amt": r[13], "mean_realized_amt": r[14]}
 
     def _cell_from_live(r, tp):
         return {"tp": tp, "count": r[1],
@@ -827,7 +844,11 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
                 "median_profit_amt":
                     round(r[10], 2) if r[10] is not None else None,
                 "mean_profit_amt":
-                    round(r[11], 2) if r[11] is not None else None}
+                    round(r[11], 2) if r[11] is not None else None,
+                "median_realized_amt":
+                    round(r[12], 2) if r[12] is not None else None,
+                "mean_realized_amt":
+                    round(r[13], 2) if r[13] is not None else None}
 
     def run():
         with psycopg.connect(dsn, connect_timeout=3) as conn:
@@ -838,12 +859,17 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
                     cur.execute(_TP_MATRIX_SNAP_SQL, (True, fee_val))
                     snap = cur.fetchall()
                 except psycopg.Error:
+                    # 快照查询失败（部署窗口缺列/缺表）会把本连接的隐式
+                    # 事务置 aborted——不回滚则同连接的现算回落查询全部
+                    # InFailedSqlTransaction，整端点 down（2026-11-28 预览
+                    # 实证）；compare 双连接各自独立无此问题
+                    conn.rollback()
                     snap = None
                 if snap is not None and \
                         len(snap) == len(DCA_METHODS) * len(TP_THRESHOLDS):
                     by = {(r[0], r[1]): r for r in snap}
-                    computed = max((r[13] for r in snap
-                                    if r[13] is not None), default=None)
+                    computed = max((r[15] for r in snap
+                                    if r[15] is not None), default=None)
                     rows = []
                     for m in DCA_METHODS:
                         cells = []
@@ -857,7 +883,9 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
                                           "median_profit_rate": None,
                                           "mean_profit_rate": None,
                                           "median_profit_amt": None,
-                                          "mean_profit_amt": None})
+                                          "mean_profit_amt": None,
+                                          "median_realized_amt": None,
+                                          "mean_realized_amt": None})
                         rows.append({"method": m, "cells": cells})
                     return {"status": "up", "fee": fee_val,
                             "source": "snapshot",
@@ -873,13 +901,15 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
                         "fr": f"full_rounds{suffix}",
                         "gap": f"gap_avg_days{suffix}",
                         "pr": f"full_profit_rate{suffix}",
-                        "inv": "full_invested"}
+                        "inv": "full_invested",
+                        "rz": f"full_realized{suffix}"}
                 eq_params = [list(TP_COMPARE_EQUITY_TYPES)]
                 eq_clause = " AND fund_type = ANY(%s)"
                 sql = _TP_COMPARE_SQL.replace(
                     "{fx}", cols["fx"]).replace("{wr}", cols["wr"]).replace(
                     "{fr}", cols["fr"]).replace("{gap}", cols["gap"]).replace(
                     "{pr}", cols["pr"]).replace("{inv}", cols["inv"]).replace(
+                    "{rz}", cols["rz"]).replace(
                     "{equity_clause}", eq_clause)
                 rows = []
                 for m in DCA_METHODS:
@@ -896,7 +926,9 @@ def fetch_dca_tp_matrix(dsn: str, *, fee: str = "nom") -> dict:
                                       "median_profit_rate": None,
                                       "mean_profit_rate": None,
                                       "median_profit_amt": None,
-                                      "mean_profit_amt": None})
+                                      "mean_profit_amt": None,
+                                      "median_realized_amt": None,
+                                      "mean_realized_amt": None})
                     rows.append({"method": m, "cells": cells})
         return {"status": "up", "fee": fee_val, "source": "live",
                 "computed_at": None,

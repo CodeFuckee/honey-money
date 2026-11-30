@@ -27,6 +27,10 @@
   中位+平均两行、当前口径格高亮、点格/行头联动切方式与止盈点。
 - E2E-499 矩阵最优/最差标注（2026-11-27 二十七轮）：红框最优/绿框最差、
   实线=中位总收益额维度、虚线=平均总收益额维度、双标叠加断言。
+- E2E-500 对比表已落袋两列（2026-11-28 二十八轮）：中位/平均已落袋收益
+  表头+行值（千分位+元）+ 口径注脚（不含浮盈浮亏、从未止盈记 0）。
+- E2E-501 矩阵已落袋行（2026-11-28 二十八轮）：每格第三行落袋中位 +
+  悬停 title 含落袋中位/平均。
 运行：python -m pytest tests/e2e/test_fund_dca_tp_page.py
 """
 
@@ -84,7 +88,9 @@ def _cmp_row(tp: float, med: float) -> dict:
             "median_profit_rate": round(med + 0.02, 4),
             "mean_profit_rate": round(med + 0.015, 4),
             "median_profit_amt": round(9000 + tp * 40000, 2),
-            "mean_profit_amt": round(8800 + tp * 38000, 2)}
+            "mean_profit_amt": round(8800 + tp * 38000, 2),
+            "median_realized_amt": round(3000 + tp * 20000, 2),
+            "mean_realized_amt": round(2900 + tp * 19000, 2)}
 
 
 # 六档中位年化：非单调形状（5% 费耗拖累、30% 够不着），折线才有可读性
@@ -113,7 +119,9 @@ def _mx_cell(tp, i):
             "median_profit_rate": 0.10 + i * 0.01,
             "mean_profit_rate": 0.08 + i * 0.008,
             "median_profit_amt": 5000 + i * 1200,
-            "mean_profit_amt": 12000 - i * 1000}
+            "mean_profit_amt": 12000 - i * 1000,
+            "median_realized_amt": 2000 + i * 300,
+            "mean_realized_amt": 1800 + i * 250}
 
 
 TP_MATRIX_BODY = {
@@ -523,3 +531,35 @@ class TestDcaTp:
         c40 = page.locator(".tp-matrix tbody tr").nth(0).locator("td").nth(7)
         expect(c40).to_have_class(re.compile("tp-mx-best-med"))
         expect(c40).to_have_class(re.compile("tp-mx-worst-avg"))
+
+    def test_compare_table_realized_columns(self, servers, page, mock_dca,
+                                            mock_tp):
+        """E2E-500（二十八轮）：对比表「中位已落袋」「平均已落袋」两列
+        表头与行值渲染；20% 行 落袋额=3000+0.2×20000=7000 → 「7,000 元」
+        （平均 2900+0.2×19000=6,700 元）；口径注脚说明不含浮盈浮亏。"""
+        _, frontend_port = servers
+        open_dca(page, frontend_port)
+        head = page.locator(".tp-compare thead tr")
+        expect(head).to_contain_text("中位已落袋", timeout=10_000)
+        expect(head).to_contain_text("平均已落袋")
+        row = page.locator(".tp-compare tbody tr", has_text="20%")
+        expect(row).to_contain_text("7,000 元")
+        expect(row).to_contain_text("6,700 元")
+        expect(page.locator("p.note").filter(has_text="已落袋收益")
+              ).to_contain_text("不含当前持仓浮盈浮亏")   # 口径注脚
+        # 旧行为不回退：总收益额列仍在
+        expect(row).to_contain_text("17,000 元")
+
+    def test_matrix_realized_line_and_hover(self, servers, page, mock_dca,
+                                            mock_tp):
+        """E2E-501（二十八轮）：矩阵每格第三行落袋中位（2000+3×300=2,900
+        元）+ 悬停 title 含已落袋中位/平均（1800+3×250=2,550）。"""
+        _, frontend_port = servers
+        open_dca(page, frontend_port)
+        c20 = page.locator(".tp-matrix tbody tr").nth(0).locator("td") \
+            .nth(3)
+        expect(c20.locator(".tp-mx-realized")).to_contain_text(
+            "2,900 元", timeout=10_000)
+        title = c20.get_attribute("title")
+        assert title and "2,900" in title and "2,550" in title, title
+        assert "已落袋" in title, title

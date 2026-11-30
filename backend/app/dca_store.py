@@ -33,7 +33,9 @@ _COLS = ["code", "name", "fund_type", "alive", "scale_yi", "scale_date",
          "full_cur_invested",
          "full_cur_profit_rate", "full_cur_profit_rate_disc",
          "full_cur_profit_rate_nom",
-         "full_cur_xirr", "full_cur_xirr_disc", "full_cur_xirr_nom"]
+         "full_cur_xirr", "full_cur_xirr_disc", "full_cur_xirr_nom",
+         # 已落袋收益（全史窗口，2026-11-28，引擎逐费率口径直出）
+         "full_realized", "full_realized_disc", "full_realized_nom"]
 
 _DATE_COLS = {"scale_date", "w10_start", "w10_end", "full_start", "full_end",
               "full_last_tp", "full_last_tp_disc", "full_last_tp_nom"}
@@ -49,7 +51,8 @@ _FLOAT_COLS = {"scale_yi", "w10_invested", "w10_final_value", "w10_profit_rate",
                "full_cur_invested",
                "full_cur_profit_rate", "full_cur_profit_rate_disc",
                "full_cur_profit_rate_nom",
-               "full_cur_xirr", "full_cur_xirr_disc", "full_cur_xirr_nom"}
+               "full_cur_xirr", "full_cur_xirr_disc", "full_cur_xirr_nom",
+               "full_realized", "full_realized_disc", "full_realized_nom"}
 
 _ALIVE_WINDOW_DAYS = 45   # 最后净值日距数据集最新净值日的在市窗口
 
@@ -101,6 +104,9 @@ CREATE TABLE IF NOT EXISTS fund_dca_tp_result (
   full_cur_profit_rate_nom DOUBLE PRECISION,
   full_cur_xirr DOUBLE PRECISION,
   full_cur_xirr_disc DOUBLE PRECISION, full_cur_xirr_nom DOUBLE PRECISION,
+  -- 已落袋收益（全史窗口，2026-11-28，引擎逐费率口径直出）
+  full_realized DOUBLE PRECISION,
+  full_realized_disc DOUBLE PRECISION, full_realized_nom DOUBLE PRECISION,
   PRIMARY KEY (code, tp, method)
 );
 CREATE INDEX IF NOT EXISTS idx_fund_dca_tp_alive ON fund_dca_tp_result (alive);
@@ -172,6 +178,11 @@ ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_profit_rate_nom
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_xirr DOUBLE PRECISION;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_xirr_disc DOUBLE PRECISION;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_xirr_nom DOUBLE PRECISION;
+-- 已有部署的 tp 结果表补「已落袋收益」三列（2026-11-28：引擎逐费率口径
+-- 直出，存量行 NULL，随引擎版本 bump 的夜更 staged 全量逐方法回填）
+ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_realized DOUBLE PRECISION;
+ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_realized_disc DOUBLE PRECISION;
+ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_realized_nom DOUBLE PRECISION;
 
 -- 定投方式维度（2026-11-23）：存量表就地加 method 列（默认 amount，行数据
 -- 不丢、无空窗——2026-10-26/11-20 两次漏迁移教训），PK 守护式纳入 method
@@ -752,16 +763,22 @@ ALTER TABLE fund_dca_tp_compare ADD COLUMN IF NOT EXISTS median_profit_rate DOUB
 ALTER TABLE fund_dca_tp_compare ADD COLUMN IF NOT EXISTS mean_profit_rate DOUBLE PRECISION;
 ALTER TABLE fund_dca_tp_compare ADD COLUMN IF NOT EXISTS median_profit_amt DOUBLE PRECISION;
 ALTER TABLE fund_dca_tp_compare ADD COLUMN IF NOT EXISTS mean_profit_amt DOUBLE PRECISION;
+-- 已落袋收益两列（2026-11-28）：中位/平均 full_realized{sfx}（引擎直出
+-- 列）；重建前旧行为 NULL，API 快照路径透传 NULL 前端显 —，夜更 staged
+-- 全量逐方法回填 + 每夜 rebuild_tp_compare 后自愈
+ALTER TABLE fund_dca_tp_compare ADD COLUMN IF NOT EXISTS median_realized_amt DOUBLE PRECISION;
+ALTER TABLE fund_dca_tp_compare ADD COLUMN IF NOT EXISTS mean_realized_amt DOUBLE PRECISION;
 """
 
 _FEE_COL_SUFFIX = {"gross": "", "disc": "_disc", "nom": "_nom"}
 
-# 单费用口径的 11 项聚合列块（{fx} 全史年化 / {wr} 轮次 / {fr} 全史轮次 /
+# 单费用口径的 13 项聚合列块（{fx} 全史年化 / {wr} 轮次 / {fr} 全史轮次 /
 # {gap} 平均间隔 / {pr} 全史总收益率、{pr}×{inv}=总收益额（2026-11-27，
-# {inv}=full_invested 总投入与费率无关）；后缀按 _FEE_COL_SUFFIX 替换；
-# 十七轮起 w10 年化退役，门与分位源统一 {fx}——总收益四聚合同门，
-# 宇宙锚不因新列漂移）。列序与 _tp_compare_row 映射、API 快照行映射逐位
-# 对齐；FILTER 口径锚点见节注释
+# {inv}=full_invested 总投入与费率无关）/ {rz}=full_realized{sfx} 已落袋
+# 收益额（2026-11-28，引擎直出列）；后缀按 _FEE_COL_SUFFIX 替换；
+# 十七轮起 w10 年化退役，门与分位源统一 {fx}——总收益四聚合与已落袋
+# 两聚合同门，宇宙锚不因新列漂移）。列序与 _tp_compare_row 映射、API
+# 快照行映射逐位对齐；FILTER 口径锚点见节注释
 _TP_AGG_BLOCK = """
   count({fx}) FILTER (WHERE {fx} IS NOT NULL),
   percentile_cont(0.5) WITHIN GROUP (ORDER BY {fx}) FILTER (WHERE {fx} IS NOT NULL),
@@ -773,14 +790,17 @@ _TP_AGG_BLOCK = """
   percentile_cont(0.5) WITHIN GROUP (ORDER BY {pr}) FILTER (WHERE {fx} IS NOT NULL),
   avg({pr}) FILTER (WHERE {fx} IS NOT NULL),
   percentile_cont(0.5) WITHIN GROUP (ORDER BY {pr} * {inv}) FILTER (WHERE {fx} IS NOT NULL),
-  avg({pr} * {inv}) FILTER (WHERE {fx} IS NOT NULL)
+  avg({pr} * {inv}) FILTER (WHERE {fx} IS NOT NULL),
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY {rz}) FILTER (WHERE {fx} IS NOT NULL),
+  avg({rz}) FILTER (WHERE {fx} IS NOT NULL)
 """
 
 _TP_COMPARE_AGG_SQL = "SELECT tp,\n" + ",\n".join(
     _TP_AGG_BLOCK.format(fx=f"full_xirr{sfx}",
                          wr=f"w10_rounds{sfx}", fr=f"full_rounds{sfx}",
                          gap=f"gap_avg_days{sfx}",
-                         pr=f"full_profit_rate{sfx}", inv="full_invested")
+                         pr=f"full_profit_rate{sfx}", inv="full_invested",
+                         rz=f"full_realized{sfx}")
     for sfx in _FEE_COL_SUFFIX.values()) + """
 FROM fund_dca_tp_result
 WHERE alive AND method = %s{equity_clause}
@@ -792,7 +812,8 @@ _TP_COMPARE_COLS = ["method", "equity", "fee", "tp", "sample_count",
                     "positive_share", "success_share",
                     "avg_rounds", "avg_gap_days",
                     "median_profit_rate", "mean_profit_rate",
-                    "median_profit_amt", "mean_profit_amt"]
+                    "median_profit_amt", "mean_profit_amt",
+                    "median_realized_amt", "mean_realized_amt"]
 _TP_COMPARE_INSERT = f"""
 INSERT INTO fund_dca_tp_compare ({", ".join(_TP_COMPARE_COLS)})
 VALUES ({", ".join(["%s"] * len(_TP_COMPARE_COLS))})
@@ -800,15 +821,16 @@ VALUES ({", ".join(["%s"] * len(_TP_COMPARE_COLS))})
 
 
 def _tp_compare_row(method: str, equity: bool, fee: str, r: tuple) -> tuple:
-    """单遍聚合行 → 快照行。一行含三费用块（每块 11 列：r[1:12] gross、
-    r[12:23] disc、r[23:34] nom，块序同 _TP_COMPARE_AGG_SQL 的
+    """单遍聚合行 → 快照行。一行含三费用块（每块 13 列：r[1:14] gross、
+    r[14:27] disc、r[27:40] nom，块序同 _TP_COMPARE_AGG_SQL 的
     _FEE_COL_SUFFIX 拼接序），按 fee 取对应块；列内序同 _TP_AGG_BLOCK
     （count / 年化中位 / 年化均值 / 正收益 / 成功 / 平均轮次 / 平均间隔 /
-    总收益率中位 / 总收益率均值 / 总收益额中位 / 总收益额均值——总收益
-    四列 2026-11-27，门与分位源统一全史年化，2026-11-25 十七轮）。
+    总收益率中位 / 总收益率均值 / 总收益额中位 / 总收益额均值 /
+    已落袋收益额中位 / 已落袋收益额均值——总收益四列 2026-11-27、已落袋
+    两列 2026-11-28，门与分位源统一全史年化，2026-11-25 十七轮）。
     精度圆整同 API 现算（率/占比 4 位、平均轮次 2 位、平均间隔 1 位、
     金额 2 位——快照输出与现算输出逐值一致）。"""
-    off = 1 + {"gross": 0, "disc": 11, "nom": 22}[fee]
+    off = 1 + {"gross": 0, "disc": 13, "nom": 26}[fee]
 
     def q(i, nd):
         return round(r[off + i], nd) if r[off + i] is not None else None
@@ -816,7 +838,7 @@ def _tp_compare_row(method: str, equity: bool, fee: str, r: tuple) -> tuple:
             r[off] if r[off] is not None else None,
             q(1, 4), q(2, 4), q(3, 4),
             q(4, 4), q(5, 2), q(6, 1),
-            q(7, 4), q(8, 4), q(9, 2), q(10, 2))
+            q(7, 4), q(8, 4), q(9, 2), q(10, 2), q(11, 2), q(12, 2))
 
 
 def rebuild_tp_compare(conn, *, equity_types) -> int:

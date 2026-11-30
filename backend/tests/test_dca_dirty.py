@@ -193,7 +193,9 @@ def _old_row(code="000001"):
             "full_cur_profit_rate": None, "full_cur_profit_rate_disc": None,
             "full_cur_profit_rate_nom": None,
             "full_cur_xirr": None, "full_cur_xirr_disc": None,
-            "full_cur_xirr_nom": None}
+            "full_cur_xirr_nom": None,
+            "full_realized": None, "full_realized_disc": None,
+            "full_realized_nom": None}
 
 
 class TestMergeImports:

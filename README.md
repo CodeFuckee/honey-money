@@ -74,9 +74,9 @@ backend/            Python 后端（FastAPI）
   app/backtest_api.py 回测 API（策略/区间/撮合模式/成本，降级 200 约定）
   app/dca_store.py    定投止盈回测快照存储（fund_dca_result / fund_dca_meta 两表 +
                       fund_dca_tp_result / fund_dca_tp_rounds / fund_dca_tp_meta
-                      多阈值三表（5%~40% 八档 × 定投方式 method 维度
-                      （五档 amount/share/dd_ladder/dd_ladder_deep/
-                      profit_dd_ladder，2026-11-23~24，与旧表同构 +
+                      多阈值三表（5%~40% 八档 × 定投方式 method 维度，
+                      结果表含已落袋收益三口径列 full_realized{,_disc,_nom}
+                      ——引擎逐费率状态机直出，2026-11-28；与旧表同构 +
                       tp/method 维度，存量表 ALTER 就地迁移））+
                       fund_dip_timing 时机表（当前回撤/距前高/回撤桶，日更顺带刷新）+
                       fund_risk_metrics 波动指标表（近1/3/5年与全史四窗口，日更顺带刷新）+
@@ -94,7 +94,12 @@ backend/            Python 后端（FastAPI）
                       /api/funds/dca/tp（多阈值排行，tp 白名单回落 0.2，
                       method 定投方式白名单回落 amount，同附波动指标列与排序）+
                       /api/funds/dca/tp/compare（八档止盈点市场级对比聚合，
-                      权益类+商品池）+ /api/funds/dca/tp/{code}/rounds
+                      权益类+商品池；含中位/平均总收益率/总收益额与
+                      中位/平均已落袋收益额——截止最近止盈点的 Σ已止盈
+                      轮次净落袋，不含浮盈浮亏，2026-11-28）+
+                      /api/funds/dca/tp/matrix（策略×止盈点 8×8 总收益额
+                      矩阵，格含落袋中位行）+
+                      /api/funds/dca/tp/{code}/rounds
                       （单基金单阈值轮次明细）+ /api/funds/dca/tp/{code}/summary
                       （单基金全阈值总收益率/年化汇总）+ /api/funds/dca/timing
                       （定投时机：当前回撤桶 × 历史止盈素质，band 白名单；
