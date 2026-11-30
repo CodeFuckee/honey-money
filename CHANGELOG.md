@@ -36,6 +36,24 @@
   194 passed（+2）。
 
 ### Fixed
+- **merge_timing 唯一键冲突——夜更回测自 2026-11-26 起整体失败、生产回测
+  数据停更 4 天（2026-11-30 二十九轮修复）**：手动触发全量回填已落袋
+  收益时暴露（crawl_run #187，与前四晚 #173/#178/#182/#186 同错）——
+  `dca_store.merge_timing` 对「本次重算基金的时机行」用纯 INSERT，而
+  这些行在表里已存在（上一轮刷新写入；staged 全量更覆盖全部 alive
+  基金）→ 撞 `fund_dip_timing_pkey`（code=000001）→ 所在方法合并事务
+  （tp 行合并+时机+风险+盖戳同一事务）整体回滚 → staged 全量首方法
+  amount 每晚 23:40 准时崩掉、后续 7 个方法从不执行。后果：fund_dca_
+  tp_result 停在 11-26、fund_risk_metrics 停在 11-22、fund_dip_timing
+  停在 11-20——页面照常渲染旧数据、API 不报错，停更 4 天无人察觉（本
+  轮为落袋收益回填触发全量才发现）。修复：merge_timing 改走
+  `INSERT … ON CONFLICT (code) DO UPDATE SET`（幂等可重放，原地更新
+  重算基金行；computed_at 仍由尾部 UPDATE 统一刷，保留行语义不变；
+  import_timing 全表 DELETE+INSERT 路径不变）。为什么测试没拦住：桩
+  不执行 SQL，纯 INSERT 在空表夹具下永远通过——补 `test_merge_timing_
+  upserts_existing_rows` SQL 形状锚（ON CONFLICT (code) DO UPDATE +
+  三列 EXCLUDED 赋值 + computed_at 不进 EXCLUDED）防回潮。后端全量
+  983 passed（+1）。
 - **deploy-catchup-nas 补部署覆盖面缺 frontend/mcp（2026-11-27 二十五轮
   追修）**：二十三轮立起的每小时 catchup 兜底流水线此前只补
   backend+worker——deploy-nas 构建超时失败时 frontend 停在旧镜像直到下次

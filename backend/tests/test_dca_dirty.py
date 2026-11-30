@@ -270,6 +270,27 @@ class TestMergeImports:
                  if s.strip().startswith("UPDATE fund_dip_timing SET")][0]
         assert stamp == ("2026-11-22",)
 
+    def test_merge_timing_upserts_existing_rows(self):
+        """merge_timing 必须幂等可重放（2026-11-30 生产事故修复）：重算基金
+        的时机行在表里已存在（上一轮刷新写入/全量重算覆盖全部 alive 基金），
+        纯 INSERT 撞 fund_dip_timing_pkey → 所在方法合并事务整体回滚——
+        生产自 2026-11-26 起每晚夜更（staged 全量首方法 amount 收尾）都崩
+        在这里，tp/时机/风险/盖戳全部回滚，回测数据停更 4 天无人察觉
+        （页面照常渲染旧数据，API 不报错）。修复：INSERT 带 ON CONFLICT
+        (code) DO UPDATE 原地更新重算基金行。"""
+        conn = FakeConn()
+        dca_store.merge_timing(conn, [("000001", -0.22, 12, "25-30",
+                                       "2026-11-22")],
+                               computed_at="2026-11-22")
+        ins = [s for s, _ in conn.cursor_obj.batch
+               if "INSERT INTO fund_dip_timing" in s][0]
+        assert "ON CONFLICT (code) DO UPDATE SET" in ins
+        for col in ("dd_current", "days_since_peak", "dip_band"):
+            assert f"{col} = EXCLUDED.{col}" in ins
+        # computed_at 不进 EXCLUDED——保留行与重算行的时间戳由尾部
+        # UPDATE 统一刷，两路语义一致
+        assert "computed_at = EXCLUDED" not in ins
+
     def test_merge_risk_runs_cross_section_backfill(self):
         conn = FakeConn()
         dca_store.merge_risk(conn, [("000001", *([0.1] * 22))], ["000001"])

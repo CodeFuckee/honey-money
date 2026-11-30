@@ -405,6 +405,21 @@ INSERT INTO fund_dip_timing ({", ".join(_TIMING_COLS)})
 VALUES ({", ".join(["%s"] * len(_TIMING_COLS))})
 """
 
+# merge_timing 专用幂等形态（2026-11-30 生产事故修复）：重算基金的时机行
+# 在表里已存在（上一轮刷新写入；staged 全量更覆盖全部 alive 基金），纯
+# INSERT 撞 fund_dip_timing_pkey → 所在方法合并事务整体回滚——生产自
+# 2026-11-26 起每晚夜更崩于此、回测停更 4 天。ON CONFLICT 原地更新重算
+# 行；computed_at 不进 EXCLUDED，保留行与重算行时间戳由尾部 UPDATE 统一
+# 刷（两路语义一致）。import_timing 走全表 DELETE+INSERT 用 _TIMING_INSERT
+_TIMING_UPSERT = f"""
+INSERT INTO fund_dip_timing ({", ".join(_TIMING_COLS)})
+VALUES ({", ".join(["%s"] * len(_TIMING_COLS))})
+ON CONFLICT (code) DO UPDATE SET
+  dd_current = EXCLUDED.dd_current,
+  days_since_peak = EXCLUDED.days_since_peak,
+  dip_band = EXCLUDED.dip_band
+"""
+
 
 def import_timing(conn, rows: list[tuple]) -> int:
     """时机表整体替换（DELETE+INSERT，日更顺带刷新）；事务由调用方提交。"""
@@ -686,15 +701,17 @@ def touch_tp_meta(conn, fund_count: int, params: dict | None = None) -> None:
 
 def merge_timing(conn, rows: list[tuple], *, computed_at) -> int:
     """时机表合并：①清理已不在市基金的行（时机=「当前时机」语义，表内容
-    恒等于 alive 集合；须在 refresh_alive 之后调用）→ ②插入本次重算的
-    alive 基金新行 → ③保留行 computed_at 统一刷到本轮窗口末日（跳过基金
+    恒等于 alive 集合；须在 refresh_alive 之后调用）→ ②upsert 本次重算
+    基金行（重算基金已有上一轮的行，2026-11-30 起走 ON CONFLICT 原地
+    更新——纯 INSERT 撞主键会让所在方法合并事务整体回滚，生产停更 4 天
+    的事故根因）→ ③保留行 computed_at 统一刷到本轮窗口末日（跳过基金
     行原样保留，仅时间戳刷新）。事务由调用方提交。"""
     with conn.cursor() as cur:
         cur.execute("DELETE FROM fund_dip_timing t WHERE NOT EXISTS ("
                     "SELECT 1 FROM fund_dca_tp_result r "
                     "WHERE r.code = t.code AND r.alive)")
         if rows:
-            cur.executemany(_TIMING_INSERT, rows)
+            cur.executemany(_TIMING_UPSERT, rows)
         cur.execute("UPDATE fund_dip_timing SET computed_at = %s",
                     (computed_at,))
     return len(rows)
