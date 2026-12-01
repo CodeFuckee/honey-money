@@ -1043,7 +1043,8 @@ class TestTpMatrix:
         import datetime as dt
         row = (0.15,
                dt.date(2026, 11, 16) - dt.timedelta(days=3653),
-               None, None, None, None, None, None, None, None, None, None)
+               None, None, None, None, None, None, None, None, None, None,
+               None, None, None)
         # ref 查询先行（fetchone 给 ref；fetchall 走 rows）
         conn = FakeConnOne((dt.date(2026, 11, 16),), rows=[row])
         _patch_connect(monkeypatch, dca_mod, conn)
@@ -1063,6 +1064,27 @@ class TestTpMatrix:
         assert "tp = %s" not in "".join(conn.executed)
         assert any("WHERE code = %s" in sql and "ORDER BY tp" in sql
                    for sql in conn.executed)
+
+    def test_tp_summary_realized_keys(self, client, monkeypatch):
+        """summary 行映射补已落袋三键（2026-11-三十轮）：弹窗「已落袋收益」
+        卡数据源——全史窗口、随弹窗费率口径取 _disc/_nom 后缀、从未止盈
+        记 0 元（引擎直出列恒非 NULL）；金额 2 位圆整。"""
+        import app.dca_api as dca_mod
+        import datetime as dt
+        row = (0.15,
+               dt.date(2026, 11, 16) - dt.timedelta(days=3653),
+               None, None, None, None, None, None, None, None, None, None,
+               12345.678, 22345.678, 32345.678)
+        conn = FakeConnOne((dt.date(2026, 11, 16),), rows=[row])
+        _patch_connect(monkeypatch, dca_mod, conn)
+        resp = client.get("/api/funds/dca/tp/000001/summary")
+        assert resp.status_code == 200
+        r = resp.json()["rows"][0]
+        assert r["full_realized"] == 12345.68
+        assert r["full_realized_disc"] == 22345.68
+        assert r["full_realized_nom"] == 32345.68
+        sql = [s for s in conn.executed if "full_realized" in s]
+        assert sql and "full_realized_nom" in sql[0]
 
 
 class FakeConnOne:

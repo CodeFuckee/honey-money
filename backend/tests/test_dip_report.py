@@ -145,11 +145,13 @@ class TestDipReportRoutes:
         import datetime as dt
 
         import app.dca_api as dca_mod
-        # summary SELECT 12 列：tp, full_start, 止盈后当前轮十字段
-        #（2026-11-19；十七轮起 w10 收益/年化六指标列退役）；
-        # fetchone 按调用序返回 ref → summary 行
+        # summary SELECT 15 列：tp, full_start, 止盈后当前轮十字段
+        #（2026-11-19；十七轮起 w10 收益/年化六指标列退役）+ 已落袋三键
+        #（2026-11-三十轮弹窗已落袋收益卡）；fetchone 按调用序返回
+        # ref → summary 行
         row = (0.20, dt.date(2016, 11, 16),
-               None, None, None, None, None, None, None, None, None, None)
+               None, None, None, None, None, None, None, None, None, None,
+               0.0, 0.0, 0.0)
         calls = {"i": 0}
 
         class SeqConn(FakeConnOne):

@@ -986,7 +986,8 @@ SELECT tp, full_start,
        full_cur_invested,
        full_cur_profit_rate, full_cur_profit_rate_disc,
        full_cur_profit_rate_nom,
-       full_cur_xirr, full_cur_xirr_disc, full_cur_xirr_nom
+       full_cur_xirr, full_cur_xirr_disc, full_cur_xirr_nom,
+       full_realized, full_realized_disc, full_realized_nom
 FROM fund_dca_tp_result WHERE code = %s AND method = %s ORDER BY tp
 """
 
@@ -1028,7 +1029,15 @@ def fetch_dca_tp_summary(dsn: str, code: str,
                 "full_cur_xirr_disc": (round(r[10], 4)
                                        if r[10] is not None else None),
                 "full_cur_xirr_nom": (round(r[11], 4)
-                                      if r[11] is not None else None)}
+                                      if r[11] is not None else None),
+                # 已落袋收益三口径（2026-11-三十轮，弹窗卡数据源；引擎直出
+                # 列，从未止盈恒 0 元非 NULL，金额 2 位圆整）
+                "full_realized": (round(r[12], 2)
+                                  if r[12] is not None else None),
+                "full_realized_disc": (round(r[13], 2)
+                                       if r[13] is not None else None),
+                "full_realized_nom": (round(r[14], 2)
+                                      if r[14] is not None else None)}
                for r in rows]
         return {"status": "up", "code": code, "method": method_val, "rows": out}
     return _safe(run, {"status": "down", "detail": "pg unreachable",

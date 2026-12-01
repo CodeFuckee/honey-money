@@ -31,6 +31,9 @@
   表头+行值（千分位+元）+ 口径注脚（不含浮盈浮亏、从未止盈记 0）。
 - E2E-501 矩阵已落袋行（2026-11-28 二十八轮）：每格第三行落袋中位 +
   悬停 title 含落袋中位/平均。
+- E2E-502 弹窗已落袋收益卡（2026-12-01 三十轮）：「最近一次止盈后」卡组
+  第五卡，初始 nom·20% 显 4,000 元；弹窗费率切 gross → 5,000 元、档位切
+  15% → 4,000 元（随弹窗局部 tp/fee 切换）。
 运行：python -m pytest tests/e2e/test_fund_dca_tp_page.py
 """
 
@@ -169,12 +172,21 @@ def _rounds_body_for(tp: float) -> dict:
         return TP_ROUNDS_20_BODY
     return {"status": "up", "code": "019387", "fee": "nom", "tp": tp,
             "rounds": [], "totals": dict(_EMPTY_ROUNDS)}
-# 单基金全阈值汇总（十七轮：w10 指标退役，行仅保留 tp 供档位定位）
+# 单基金全阈值汇总（十七轮：w10 指标退役；三十轮补已落袋三键——gross
+# 1000+tp×20000 / disc 900+tp×18000 / nom 800+tp×16000，各档互异可辨切换）
 TP_SUMMARY_BODY = {
     "status": "up", "code": "019387",
     "rows": [
-        {"tp": 0.05}, {"tp": 0.10}, {"tp": 0.15},
-        {"tp": 0.20}, {"tp": 0.25},
+        {"tp": 0.05, "full_realized": 2000.0,
+         "full_realized_disc": 1800.0, "full_realized_nom": 1600.0},
+        {"tp": 0.10, "full_realized": 3000.0,
+         "full_realized_disc": 2700.0, "full_realized_nom": 2400.0},
+        {"tp": 0.15, "full_realized": 4000.0,
+         "full_realized_disc": 3600.0, "full_realized_nom": 3200.0},
+        {"tp": 0.20, "full_realized": 5000.0,
+         "full_realized_disc": 4500.0, "full_realized_nom": 4000.0},
+        {"tp": 0.25, "full_realized": 6000.0,
+         "full_realized_disc": 5400.0, "full_realized_nom": 4800.0},
     ],
 }
 @pytest.fixture
@@ -563,3 +575,21 @@ class TestDcaTp:
         title = c20.get_attribute("title")
         assert title and "2,900" in title and "2,550" in title, title
         assert "已落袋" in title, title
+
+    def test_modal_realized_card(self, servers, page, mock_dca, mock_tp,
+                                 mock_rounds_navs):
+        """E2E-502（三十轮）：弹窗「已落袋收益」卡——初始（nom·20%）显
+        4,000 元；弹窗费率切 gross → 5,000 元、档位切 15% → 4,000 元
+        （随弹窗局部 tp/fee 切换，summaryFeeVal 同款取值链）。"""
+        _, frontend_port = servers
+        open_dca(page, frontend_port)
+        page.locator(".browse-pv tbody tr", has_text="019387") \
+            .locator(".detail-btn").click()
+        dlg = page.locator(".p-dialog", has_text="每次止盈明细")
+        expect(dlg).to_be_visible()
+        card = dlg.locator(".dc-item", has_text="已落袋收益")
+        expect(card).to_contain_text("4,000 元", timeout=10_000)
+        dlg.locator('button[data-modal-fee="gross"]').click()
+        expect(card).to_contain_text("5,000 元", timeout=10_000)
+        dlg.locator('button[data-modal-tp="0.15"]').click()
+        expect(card).to_contain_text("4,000 元", timeout=10_000)

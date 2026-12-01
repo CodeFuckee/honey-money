@@ -101,7 +101,8 @@ backend/            Python 后端（FastAPI）
                       矩阵，格含落袋中位行）+
                       /api/funds/dca/tp/{code}/rounds
                       （单基金单阈值轮次明细）+ /api/funds/dca/tp/{code}/summary
-                      （单基金全阈值总收益率/年化汇总）+ /api/funds/dca/timing
+                      （单基金全阈值总收益率/年化汇总+已落袋收益三口径，
+                      2026-12-01）+ /api/funds/dca/timing
                       （定投时机：当前回撤桶 × 历史止盈素质，band 白名单；
                       2026-11-17 表格合并后前端不再调用，端点保留 API 兼容）；
                       排行两端点行内附时机列 dd_current/days_since_peak/dip_band

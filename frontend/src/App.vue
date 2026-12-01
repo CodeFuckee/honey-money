@@ -4354,8 +4354,9 @@ watch(
                 </div>
               </div>
               <!-- 「最近一次止盈后」当前轮（全史窗口，2026-11-19）：止盈重新
-                   开始定投至今的进行中轮次；随弹窗止盈点/费率切换取值 -->
-              <div class="dc-grid" style="grid-template-columns: repeat(4, 1fr); margin: 0 0 12px">
+                   开始定投至今的进行中轮次；已落袋收益（2026-12-01 三十轮）
+                   为同组第五卡；随弹窗止盈点/费率切换取值 -->
+              <div class="dc-grid" style="grid-template-columns: repeat(5, 1fr); margin: 0 0 12px">
                 <div class="dc-item">
                   <div class="dc-label" title="全史回测中最近一次止盈的日期（该日全仓赎回并重新开始定投）；随费用口径可能位移；从未止盈显示 —">上次止盈日<span class="dc-hint">全史</span></div>
                   <div class="dc-value mono">{{ summaryFeeVal(dcaRoundsSummaryRow, 'full_last_tp') || '—' }}</div>
@@ -4373,6 +4374,14 @@ watch(
                   <div class="dc-label" :title="`止盈后年化（全史）：当前轮 XIRR（资金加权：止盈后每月定投为投入、当前市值为回收），轮次不足 ${backtestMinSpan} 天留空；随费率口径切换`">止盈后年化<span class="dc-hint">全史·{{ dcaRoundsFeeLabel }}</span></div>
                   <div class="dc-value"><span v-if="summaryFeeVal(dcaRoundsSummaryRow, 'full_cur_xirr') != null"
                     :class="summaryFeeVal(dcaRoundsSummaryRow, 'full_cur_xirr') >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(summaryFeeVal(dcaRoundsSummaryRow, 'full_cur_xirr')) }}</span><span v-else>—</span></div>
+                </div>
+                <!-- 已落袋收益（2026-12-01 三十轮）：截止最近止盈点已止盈轮次
+                     净落袋合计，不含当前持仓浮盈浮亏；与下方轮次表的近10年
+                     净收益合计口径不同（那是 w10 窗口已了结轮次） -->
+                <div class="dc-item">
+                  <div class="dc-label" title="已落袋收益（全史）：截止最近止盈点已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏；从未止盈记 0 元；随费率口径与止盈点切换">已落袋收益<span class="dc-hint">全史·{{ dcaRoundsFeeLabel }}</span></div>
+                  <div class="dc-value"><span v-if="summaryFeeVal(dcaRoundsSummaryRow, 'full_realized') != null"
+                    :class="summaryFeeVal(dcaRoundsSummaryRow, 'full_realized') >= 0 ? 'chg-up' : 'chg-down'">{{ fmt(Math.round(summaryFeeVal(dcaRoundsSummaryRow, 'full_realized'))) + ' 元' }}</span><span v-else>—</span></div>
                 </div>
               </div>
               <!-- 熊市断缴对照（2026-11-19 实验产品化：这只基金上四条平行时间线
