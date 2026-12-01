@@ -71,6 +71,15 @@
   passed（+1）。
 
 ### Added
+- **基金定投表运作年限区间参数同步进 URL（2026-12-01 三十三轮）**：用户需求
+  「基金表格里的运作年限参数，添加到 url 的 param 中，避免刷新导致参数丢失」。
+  原搜索栏「运作 ≥ N 年」（`age`）已进 URL，但区间筛选面板「运作年限（年）」
+  （`age_min`/`age_max`）未同步且 `dcaScale`/`dcaTp`/`dcaMode` 漏入防抖 watch。
+  落地：`buildQuery`/`applyUrl` 支持 `age_min`/`age_max`（0~99 含小数合法性校验，
+  非法值静默忽略；`applyDcaRangeFilters`/`resetDcaRangeFilters` 同步立即写 URL
+  防秒刷丢失），`watch` 补齐 `dcaScale`/`dcaTp`/`dcaMode`/`dcaRangeFiltersActive`。
+  +1 E2E（E2E-504：应用 `age_min=5&age_max=15` 进 URL → 刷新保留 URL、回填
+  输入框并带参请求 → 重置清除）；前端构建通过、E2E 全量 197 passed（+1）。
 - **基金明细弹窗新增「已落袋收益」卡（2026-12-01 三十轮）**：用户需求
   「基金明细弹窗中，增加显示已落袋收益」。定投详情弹窗「最近一次止盈后」
   卡组 4→5 列新增第五卡——已落袋收益（全史口径：截止最近止盈点已止盈

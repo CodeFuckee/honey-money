@@ -104,6 +104,12 @@ function buildQuery() {
     if (dcaAlive.value !== 'true') q.set('alive', dcaAlive.value)
     if (dcaAge.value) q.set('age', dcaAge.value)
     if (dcaScale.value) q.set('scale', dcaScale.value)
+    if (dcaRangeFiltersActive.value) {
+      if (dcaRangeFilters.value.age_min != null && dcaRangeFilters.value.age_min !== '')
+        q.set('age_min', dcaRangeFilters.value.age_min)
+      if (dcaRangeFilters.value.age_max != null && dcaRangeFilters.value.age_max !== '')
+        q.set('age_max', dcaRangeFilters.value.age_max)
+    }
     if (dcaTp.value !== 0.20) q.set('tp', dcaTp.value)
     if (dcaMode.value !== 'amount') q.set('mode', dcaMode.value)
     if (dcaSort.value !== 'full_xirr') q.set('sort', dcaSort.value)
@@ -211,6 +217,7 @@ function applyUrl() {
   if (NAV_BY_PATH[u.pathname] === 'fundDca' &&
       (q.get('q') != null || q.get('page') || q.get('alive') != null
        || q.get('age') || q.get('scale')
+       || q.get('age_min') != null || q.get('age_max') != null
        || q.get('tp') != null || q.get('mode') != null
        || q.get('sort') || q.get('order'))) {
     dcaQuery.value = q.get('q') ?? ''
@@ -218,6 +225,16 @@ function applyUrl() {
     if (q.get('alive') != null) dcaAlive.value = q.get('alive')
     if (q.get('age') != null && /^\d+$/.test(q.get('age'))) dcaAge.value = +q.get('age')
     if (q.get('scale') != null && /^\d+(\.\d+)?$/.test(q.get('scale'))) dcaScale.value = +q.get('scale')
+    const parseAgeBound = raw => {
+      if (raw == null || !/^\d+(\.\d+)?$/.test(raw)) return null
+      const v = parseFloat(raw)
+      return Number.isFinite(v) && v >= 0 && v <= 99 ? v : null
+    }
+    const ageMin = parseAgeBound(q.get('age_min'))
+    const ageMax = parseAgeBound(q.get('age_max'))
+    dcaRangeFilters.value.age_min = ageMin
+    dcaRangeFilters.value.age_max = ageMax
+    if (ageMin != null || ageMax != null) dcaRangeFiltersActive.value = true
     if (q.get('tp') != null) {
       const v = parseFloat(q.get('tp'))
       if (DCA_TP_OPTIONS.includes(v)) dcaTp.value = v
@@ -766,7 +783,8 @@ const oscyr = v => v == null ? '—' : v.toFixed(2) + ' 轮/年'               /
 const sharpe2 = v => v == null ? '—' : v.toFixed(2)                        // 夏普（裸数值两位）
 // 五维度区间筛选（空=不筛；回撤输入正数幅度）。应用后服务端过滤（分页
 // 表格客户端筛当前页无意义）；筛选面板常显（2026-11-17 用户反馈，去折叠
-// 按钮）；会话内探索状态，不进 URL
+// 按钮）；运作年限区间（age_min/age_max）同步进 URL 防刷新丢失
+// （2026-12-01 用户需求），其余维度为会话内探索状态
 const emptyRangeFilters = () => ({ age_min: null, age_max: null,
   gap_min: null, gap_max: null, xirr_min: null, xirr_max: null,
   dd_min: null, dd_max: null, pr_min: null, pr_max: null })
@@ -784,12 +802,14 @@ function dcaRangeQuery() {
 }
 function applyDcaRangeFilters() {
   dcaRangeFiltersActive.value = true
+  syncUrl()
   dcaSearch()
 }
 function resetDcaRangeFilters() {
   dcaRangeFilters.value = emptyRangeFilters()
   if (!dcaRangeFiltersActive.value) return
   dcaRangeFiltersActive.value = false
+  syncUrl()
   dcaSearch()
 }
 
@@ -3240,7 +3260,8 @@ watch(
   [activeNav, learnStrat, learnMode, learnCodePick, learnRange, learnExec,
    learnCommission, learnSellTax, learnParams, fullFilterSt, fullMinBars,
    fullAdjust, fullIncludeDelisted, stock, stockAdjust, browseQuery,
-   browsePage, dcaQuery, dcaPage, dcaAlive, dcaAge, dcaSort, dcaOrder],
+   browsePage, dcaQuery, dcaPage, dcaAlive, dcaAge, dcaScale, dcaTp, dcaMode,
+   dcaRangeFiltersActive, dcaSort, dcaOrder],
   () => scheduleSync(), { deep: true })
 </script>
 

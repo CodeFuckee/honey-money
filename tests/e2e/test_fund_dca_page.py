@@ -346,6 +346,35 @@ class TestFundDcaPage:
         expect(page.get_by_role("heading", name="定投止盈回测")).to_be_visible()
         assert mock_dca and any("min_age=5" in u for u in mock_dca), mock_dca
 
+    def test_age_range_url_sync_and_reload(self, servers, page, mock_dca):
+        """E2E-504（2026-12-01）：区间筛选「运作年限（年）」age_min/age_max
+        应用后同步进 URL query；刷新页面保留 URL、回填输入框并带参重查；
+        重置后从 URL 清除。"""
+        _, frontend_port = servers
+        open_dca(page, frontend_port)
+        age_inputs = page.locator(".timing-filter-grid label",
+                                  has_text="运作年限").locator("input")
+        age_inputs.nth(0).fill("5")
+        age_inputs.nth(1).fill("15")
+        page.get_by_role("button", name="应用筛选").click()
+        expect(page).to_have_url(re.compile(r"age_min=5"))
+        expect(page).to_have_url(re.compile(r"age_max=15"))
+        assert any("age_min=5" in u and "age_max=15" in u for u in mock_dca), mock_dca
+        # 刷新页面：参数不丢失，输入框回填且请求带 age_min/age_max
+        mock_dca.clear()
+        page.reload()
+        expect(page.get_by_role("heading", name="定投止盈回测")).to_be_visible()
+        expect(page).to_have_url(re.compile(r"age_min=5"))
+        expect(page).to_have_url(re.compile(r"age_max=15"))
+        age_inputs = page.locator(".timing-filter-grid label",
+                                  has_text="运作年限").locator("input")
+        expect(age_inputs.nth(0)).to_have_value("5")
+        expect(age_inputs.nth(1)).to_have_value("15")
+        assert any("age_min=5" in u and "age_max=15" in u for u in mock_dca), mock_dca
+        # 重置：URL 清除 age_min/age_max
+        page.locator(".timing-filter-actions").get_by_role("button", name="重置").click()
+        expect(page).not_to_have_url(re.compile(r"age_min=|age_max="))
+
     def test_scale_input_filter_param(self, servers, page, mock_dca):
         """E2E-409：规模输入——填 2 回车 → min_scale=2；填 0 → 不带规模参数。"""
         _, frontend_port = servers
