@@ -34,6 +34,8 @@
 - E2E-502 弹窗已落袋收益卡（2026-12-01 三十轮）：「最近一次止盈后」卡组
   第五卡，初始 nom·20% 显 4,000 元；弹窗费率切 gross → 5,000 元、档位切
   15% → 4,000 元（随弹窗局部 tp/fee 切换）。
+- E2E-503 网关 504 友好文案（2026-12-01 生产事件回归）：排行端点回 504
+  HTML 错误页 → 空态显「服务返回异常（HTTP 504…）」而非 SyntaxError 原文。
 运行：python -m pytest tests/e2e/test_fund_dca_tp_page.py
 """
 
@@ -593,3 +595,19 @@ class TestDcaTp:
         expect(card).to_contain_text("5,000 元", timeout=10_000)
         dlg.locator('button[data-modal-tp="0.15"]').click()
         expect(card).to_contain_text("4,000 元", timeout=10_000)
+
+    def test_gateway_html_504_friendly_message(self, servers, page):
+        """E2E-503（2026-12-01 生产事件回归）：nginx 300s 超时返回 504 HTML
+        错误页时，排行空态显「服务返回异常（HTTP 504…）」友好文案，
+        不再把 json() 的 SyntaxError 原文直显成「数据库不可达：SyntaxError…」
+        （apiJson 统一折算；只拦 /tp 列表端点，其余端点走真后端不影响）。"""
+        _, frontend_port = servers
+        page.route(re.compile(r"/api/funds/dca/tp\?"), lambda route: route.fulfill(
+            status=504, content_type="text/html",
+            body="<html><head><title>504</title></head><body>nginx</body></html>"))
+        open_dca(page, frontend_port)
+        empty = page.locator(".browse-pv .browse-empty")
+        expect(empty).to_contain_text("数据库不可达")
+        expect(empty).to_contain_text("服务返回异常")
+        expect(empty).to_contain_text("504")
+        expect(empty).not_to_contain_text("SyntaxError")

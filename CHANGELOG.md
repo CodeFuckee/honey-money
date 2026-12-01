@@ -5,6 +5,41 @@
 
 ## [Unreleased]
 
+### Fixed
+- **爬虫统计卡大表扫描拖垮全站查询——「数据库不可达：SyntaxError」假故障
+  与切换策略分钟级卡顿（2026-12-01 三十一轮）**：用户报告基金表格页显示
+  「数据库不可达：SyntaxError: Unexpected token '<', "<html> <h"…」，且
+  切换定投方式后要重算很久。根因两段叠加：① `/api/crawl/stats`（爬虫数据
+  卡）对 daily_bar（生产 1,800 万行 / 3GB，且建表以来从未 VACUUM/ANALYZE、
+  可见性地图为空使索引只扫描退化堆扫）连打三条大扫描（count(*) /
+  count(DISTINCT code) / GROUP BY source），单次调用实测 96s；仪表盘每次
+  进入页面与 visibilitychange 切回标签都打一遍，把 PG 共享缓冲（2GB）
+  整个冲掉，全站查询跟着遭殃——定投排行 30s 起、缓存全冷时超 nginx 300s
+  反代超时 → nginx 回 504 HTML 错误页 → 前端裸 `await r.json()` 崩出
+  SyntaxError 塞进 detail → 直显「数据库不可达：SyntaxError…」（库是
+  好的，真因是网关超时，文案误导）。修复四件套：**① DDL** crawler store
+  补 `(source, code)` 覆盖索引（GROUP BY source 走 index-only，部署时
+  ensure 幂等自建；曾试把三计数合并 GROUPING SETS 单扫——count(DISTINCT)
+  进排序聚合组内 temp 溢出 EXPLAIN 实测 34s 反而更慢，已弃用并留测试
+  形状锚防回潮）；**② 后端 TTL 缓存** crawl_stats 成功结果进程内缓存
+  10 分钟（高频重进页面不再触库），失败时旧缓存顶上（stale 优于转圈）
+  且不缓存失败（仪表盘退避重试恢复后即取新值）；**③ 后端超时兜底** SET
+  LOCAL statement_timeout 30s——超时即放弃走缓存/降级，绝不无限占用连接
+  与 IO；**④ 前端友好文案** App.vue 新增 apiJson/apiErrMsg——网关 HTML
+  错误页折算为「服务返回异常（HTTP 504，可能为网关超时或服务重启）」、
+  fetch 网络层失败折算为「网络请求失败（后端不可达）」，覆盖定投排行/
+  对比/矩阵/散点/起点条件/断缴实验/弹窗轮次/基金图表与明细/行情对比/
+  股票明细等全部「数据库不可达：」渲染位（教学页 504 事件同款先例）。
+  生产止血（不经部署即时生效）：ANALYZE daily_bar(10s)/fund_nav(94s) +
+  VACUUM ANALYZE daily_bar(451s) + (source, code) 索引并发建（64s）——
+  旧代码未动的情况下 /api/crawl/stats 96s→4.9s、定投排行 30s→0.38s、
+  散点→1.2s；新代码本地实测统计卡第二次调用 2.9ms（缓存命中）。
+  +5 后端测试（SQL 形状锚：timeout 先行+三轻查询+禁 GROUPING SETS 回潮/
+  TTL 缓存命中与过期/失败旧缓存顶上不缓存失败/QueryCanceled 降级）
+  +1 E2E（E2E-503：排行端点回 504 HTML → 空态显「服务返回异常」含 504、
+  断言不含 SyntaxError）；后端全量 989 passed（+5）、E2E 全量 196
+  passed（+1）。
+
 ### Added
 - **基金明细弹窗新增「已落袋收益」卡（2026-12-01 三十轮）**：用户需求
   「基金明细弹窗中，增加显示已落袋收益」。定投详情弹窗「最近一次止盈后」

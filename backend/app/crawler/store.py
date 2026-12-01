@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS daily_bar (
 );
 CREATE INDEX IF NOT EXISTS idx_daily_bar_date ON daily_bar (trade_date);
 CREATE INDEX IF NOT EXISTS idx_daily_bar_code ON daily_bar (code);
+-- 爬虫统计卡配套（2026-12-01）：GROUP BY source + count(DISTINCT code)
+-- 走 (source, code) index-only，避免每次统计三连全表扫冲掉共享缓冲
+CREATE INDEX IF NOT EXISTS idx_daily_bar_source_code ON daily_bar (source, code);
 
 CREATE TABLE IF NOT EXISTS crawl_run (
   id             BIGSERIAL PRIMARY KEY,

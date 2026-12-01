@@ -287,6 +287,26 @@ onUnmounted(() => {
 })
 
 const fmt = n => (n ?? 0).toLocaleString('zh-CN')
+
+// ===== API 响应解析与客户端异常文案（2026-12-01）=====
+// 网关 502/504 返回的是 HTML 错误页，裸 await r.json() 会崩出 SyntaxError，
+// 各区块把 String(e) 塞进 detail 直显「数据库不可达：SyntaxError: Unexpected
+// token '<'…」——既难读又误导（真因是网关超时/服务重启，库是好的，
+// 2026-12-01 生产 nginx 300s 超时事件实证）。统一经 apiJson 解析折算成
+// 带 HTTP 状态的友好文案；fetch 网络层失败（TypeError: Failed to fetch）
+// 由 apiErrMsg 折算。教学页 504 事件（runLearn）同款先例
+async function apiJson(r) {
+  try { return await r.json() }
+  catch {
+    throw new Error(`服务返回异常（HTTP ${r.status || '?'}，可能为网关超时或服务重启）`)
+  }
+}
+function apiErrMsg(e) {
+  if (e instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(String(e)))
+    return '网络请求失败（后端不可达），请稍后重试'
+  return e?.message ?? String(e)
+}
+
 const backendDown = computed(() => backend.value.status === 'down')
 const checking = computed(() => backend.value.status === 'checking'
   || pendingBackend.value || pendingInfra.value || pendingCrawl.value)
@@ -585,13 +605,13 @@ async function loadDca() {
     try {
       if (!dcaAllRows.length) {
         const r = await fetch(`${DATA_BASE}/funds/dca.json`)
-        const body = await r.json()
+        const body = await apiJson(r)
         dcaAllRows = body.rows || []
         dcaStaticMeta = body.meta || null
       }
       dca.value = dcaStaticView()
     } catch (e) {
-      dca.value = { status: 'down', detail: String(e), total: 0, rows: [],
+      dca.value = { status: 'down', detail: apiErrMsg(e), total: 0, rows: [],
                     stats: null, meta: null }
     } finally {
       dcaLoading.value = false
@@ -611,9 +631,9 @@ async function loadDca() {
       + `&sort=${dcaSort.value}&order=${dcaOrder.value}`
       + `&fee=${dcaFeeMode.value}`
       + `&limit=${DCA_PAGE_SIZE}&offset=${off}${dcaRangeQuery()}`)
-    dca.value = await r.json()
+    dca.value = await apiJson(r)
   } catch (e) {
-    dca.value = { status: 'down', detail: String(e), total: 0, rows: [],
+    dca.value = { status: 'down', detail: apiErrMsg(e), total: 0, rows: [],
                   stats: null, meta: null }
   } finally {
     dcaLoading.value = false
@@ -645,9 +665,9 @@ async function loadDcaTpCompare() {
   dcaTpLoading.value = true
   try {
     const r = await fetch(`/api/funds/dca/tp/compare?fee=${dcaFeeMode.value}&method=${dcaMode.value}`)
-    dcaTpCompare.value = await r.json()
+    dcaTpCompare.value = await apiJson(r)
   } catch (e) {
-    dcaTpCompare.value = { status: 'down', detail: String(e), rows: [] }
+    dcaTpCompare.value = { status: 'down', detail: apiErrMsg(e), rows: [] }
   } finally {
     dcaTpLoading.value = false
   }
@@ -661,9 +681,9 @@ async function loadDcaTpMatrix() {
   dcaTpMatrixLoading.value = true
   try {
     const r = await fetch(`/api/funds/dca/tp/matrix?fee=${dcaFeeMode.value}`)
-    dcaTpMatrix.value = await r.json()
+    dcaTpMatrix.value = await apiJson(r)
   } catch (e) {
-    dcaTpMatrix.value = { status: 'down', detail: String(e), rows: [] }
+    dcaTpMatrix.value = { status: 'down', detail: apiErrMsg(e), rows: [] }
   } finally {
     dcaTpMatrixLoading.value = false
   }
@@ -808,9 +828,9 @@ async function loadDcaDipReport() {
   if (STATIC_MODE) return
   try {
     const r = await fetch('/api/funds/dca/dip-report')
-    dcaDipReport.value = await r.json()
+    dcaDipReport.value = await apiJson(r)
   } catch (e) {
-    dcaDipReport.value = { status: 'down', detail: String(e), groups: [],
+    dcaDipReport.value = { status: 'down', detail: apiErrMsg(e), groups: [],
                            buckets: [], years: [] }
   }
 }
@@ -846,9 +866,9 @@ async function loadDcaPauseExperiment() {
   if (STATIC_MODE) return
   try {
     const r = await fetch('/api/funds/dca/pause-experiment')
-    dcaPauseExp.value = await r.json()
+    dcaPauseExp.value = await apiJson(r)
   } catch (e) {
-    dcaPauseExp.value = { status: 'down', detail: String(e), meta: {}, market: {}, cases: [] }
+    dcaPauseExp.value = { status: 'down', detail: apiErrMsg(e), meta: {}, market: {}, cases: [] }
   }
 }
 const dcaPauseUniverse = computed(() => dcaPauseExp.value?.meta?.params?.universe || {})
@@ -969,12 +989,12 @@ async function loadDcaScatter() {
     const r = await fetch(STATIC_MODE
       ? `${DATA_BASE}/funds/dca/scatter.${dcaFeeMode.value}.json`
       : `/api/funds/dca/scatter?fee=${dcaFeeMode.value}&method=${dcaMode.value}&tp=${dcaTp.value}`)
-    const body = await r.json()
+    const body = await apiJson(r)
     // 期间又切换过 → 丢弃旧响应；静态模式权益过滤在客户端做
     if (seq === dcaFeeReqSeq) dcaScatter.value = STATIC_MODE ? applyDcaEquity(body) : body
   } catch (e) {
     if (seq === dcaFeeReqSeq)
-      dcaScatter.value = { status: 'down', detail: String(e), points: [],
+      dcaScatter.value = { status: 'down', detail: apiErrMsg(e), points: [],
                            matrix: [] }
   } finally {
     if (seq === dcaFeeReqSeq) dcaFeeLoading.value = false
@@ -1102,7 +1122,7 @@ function openDcaRounds(e) {
               totals: body.totals?.[fee] || { rounds: 0 } }
           : emptyRounds()
       })
-      .catch(err => { dcaRounds.value = { status: 'down', detail: String(err), rounds: [] } })
+      .catch(err => { dcaRounds.value = { status: 'down', detail: apiErrMsg(err), rounds: [] } })
     // 净值折线快照（近 10 年窗口）；404 = 窗口内净值不足不成线，曲线隐藏
     fetch(`${DATA_BASE}/funds/dca/navs/${data.code}.json`)
       .then(r => r.ok ? r.json() : null)
@@ -1117,12 +1137,12 @@ function openDcaRounds(e) {
   // 弹窗明细跟随阈值与定投方式（二十二轮单一数据源：恒走 tp rounds）
   const roundsUrl = `/api/funds/dca/tp/${data.code}/rounds?fee=${dcaFeeMode.value}&tp=${dcaTp.value}&method=${dcaMode.value}`
   fetch(roundsUrl)
-    .then(r => r.json())
+    .then(r => apiJson(r))
     .then(body => {
       dcaRounds.value = body
       nextTick(() => renderDcaRoundsChart())
     })
-    .catch(err => { dcaRounds.value = { status: 'down', detail: String(err), rounds: [] } })
+    .catch(err => { dcaRounds.value = { status: 'down', detail: apiErrMsg(err), rounds: [] } })
   // 净值曲线（近 2600 个净值日 ≈ 覆盖 10 年窗口）；无止盈轮次也照常渲染曲线
   fetch(`/api/funds/${data.code}/navs?limit=2600`)
     .then(r => r.json())
@@ -1155,12 +1175,12 @@ function onDcaRoundsTpChange(tp) {
   const code = dcaRoundsFund.value.code
   dcaRounds.value = { status: 'loading', rounds: [] }
   fetch(`/api/funds/dca/tp/${code}/rounds?fee=${dcaRoundsFee.value}&tp=${tp}&method=${dcaMode.value}`)
-    .then(r => r.json())
+    .then(r => apiJson(r))
     .then(body => {
       dcaRounds.value = body
       nextTick(() => renderDcaRoundsChart())
     })
-    .catch(err => { dcaRounds.value = { status: 'down', detail: String(err), rounds: [] } })
+    .catch(err => { dcaRounds.value = { status: 'down', detail: apiErrMsg(err), rounds: [] } })
 }
 
 // 弹窗内切换费率口径：轮次表/费用字段随口径重拉（份额折损使轮次位移），
@@ -1171,12 +1191,12 @@ function onDcaRoundsFeeChange(fee) {
   const code = dcaRoundsFund.value.code
   dcaRounds.value = { status: 'loading', rounds: [] }
   fetch(`/api/funds/dca/tp/${code}/rounds?fee=${fee}&tp=${dcaRoundsTp.value}&method=${dcaMode.value}`)
-    .then(r => r.json())
+    .then(r => apiJson(r))
     .then(body => {
       dcaRounds.value = body
       nextTick(() => renderDcaRoundsChart())
     })
-    .catch(err => { dcaRounds.value = { status: 'down', detail: String(err), rounds: [] } })
+    .catch(err => { dcaRounds.value = { status: 'down', detail: apiErrMsg(err), rounds: [] } })
   loadDcaRoundsAll(code)
 }
 
@@ -1372,11 +1392,11 @@ async function loadFundChart() {
   fundRisk.value = null
   try {
     const r = await fetch(`/api/funds/${fund.value.code}/navs?limit=${FUND_CHART_POINTS}&offset=0`)
-    const body = await r.json()
+    const body = await apiJson(r)
     fundChart.value = { status: body.status, detail: body.detail, navs: body.navs || [] }
     fundRisk.value = body.status === 'up' ? (body.risk ?? null) : null
   } catch (e) {
-    fundChart.value = { status: 'down', detail: String(e), navs: [] }
+    fundChart.value = { status: 'down', detail: apiErrMsg(e), navs: [] }
   }
   await nextTick()
   renderFundChart()
@@ -1413,7 +1433,7 @@ async function loadFundDetail() {
   const offset = fundDetailPage.value * FUND_DETAIL_PAGE_SIZE
   try {
     const r = await fetch(`/api/funds/${fund.value.code}/navs?limit=${FUND_DETAIL_PAGE_SIZE}&offset=${offset}`)
-    const body = await r.json()
+    const body = await apiJson(r)
     if (body.status !== 'up') {
       fundRows.value = { status: body.status, detail: body.detail, rows: [] }
       return
@@ -1425,7 +1445,7 @@ async function loadFundDetail() {
       ? offset + rows.length + 1 : offset + rows.length
     fundRows.value = { status: 'up', rows: tableRows, total }
   } catch (e) {
-    fundRows.value = { status: 'down', detail: String(e), rows: [] }
+    fundRows.value = { status: 'down', detail: apiErrMsg(e), rows: [] }
   }
 }
 const fundDetailTotal = computed(() =>
@@ -1451,13 +1471,13 @@ async function loadMarketCompare() {
   marketCompare.value = { status: 'loading', detail: '', body: null }
   try {
     const r = await fetch('/api/market/519-924')
-    const body = await r.json()
+    const body = await apiJson(r)
     marketCompare.value = { status: body.status === 'up' ? 'up' : 'down',
                             detail: body.detail || '', body }
     await nextTick()
     renderMarketChart()
   } catch (e) {
-    marketCompare.value = { status: 'down', detail: String(e), body: null }
+    marketCompare.value = { status: 'down', detail: apiErrMsg(e), body: null }
   }
 }
 
@@ -3062,7 +3082,7 @@ onMounted(() => window.addEventListener('resize', _onLearnResize))
 
 async function fetchBars(code, { limit, offset, source, adjust = '' }) {
   const r = await fetch(`/api/stocks/${code}/bars?limit=${limit}&offset=${offset}&source=${source}&adjust=${adjust}`)
-  return r.json()
+  return apiJson(r)
 }
 
 async function loadChart() {
@@ -3072,7 +3092,7 @@ async function loadChart() {
       { limit: 250, offset: 0, source: stock.value.source, adjust: stockAdjust.value })
     chartBars.value = { status: body.status, bars: body.bars || [] }
   } catch (e) {
-    chartBars.value = { status: 'down', detail: String(e), bars: [] }
+    chartBars.value = { status: 'down', detail: apiErrMsg(e), bars: [] }
   }
   await nextTick()
   renderChart()
@@ -3133,7 +3153,7 @@ async function loadDetail() {
     const total = rows.length === DETAIL_PAGE_SIZE ? offset + rows.length + 1 : offset + rows.length
     detailRows.value = { status: 'up', rows: tableRows, total }
   } catch (e) {
-    detailRows.value = { status: 'down', detail: String(e), rows: [] }
+    detailRows.value = { status: 'down', detail: apiErrMsg(e), rows: [] }
   }
 }
 const detailTotal = computed(() =>
