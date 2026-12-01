@@ -273,6 +273,7 @@ def _new_tp_state(tp: float) -> dict:
             "invested": 0.0,
             "round_sub_fee": 0.0,  # 本轮累计申购费（外扣法折损）
             "rounds": 0, "realized": 0.0,
+            "realized_invested": 0.0,   # 已止盈轮次累计投入现金（开始→上次止盈日）
             "flows": [], "round_events": [],
             "round_start": None, "last_tp": None}
 
@@ -296,19 +297,21 @@ def _finalize_tp_state(st: dict, dates: pd.DatetimeIndex, adj: np.ndarray,
     span = (dates[-1] - dates[0]).days
     if min_span_days is None:
         min_span_days = MIN_SPAN_DAYS
-    # 「最近一次止盈后」当前轮（进行中，2026-11-19 用户需求）：止盈重新
-    # 开始定投至窗口末日的收益。rounds=0 时前提不存在 → 全 None；
-    # end_value 即当前轮期末市值（净赎回口径，与窗口 profit_rate 一致）
+    # 「截止上次止盈日（已落袋）」口径（2026-12-01 三十二轮用户更正）：
+    # 自开始定投至最近一次止盈日已止盈轮次的累计投入、净收益率（已落袋收益 ÷
+    # 已落袋投入）与资金加权年化 XIRR（只取 d <= last_tp 的已止盈轮次现金流，
+    # 不含上次止盈日之后当前持仓的浮盈浮亏）。rounds=0 从未止盈全 None；
+    # 起止跨度 (last_tp - dates[0]).days < min_span_days 时年化置 None。
+    # 顺带根治原 309 行对 st["flows"] 重复追加 end_value 导致年化翻倍的 bug
     last_tp = st["last_tp"]
     cur_invested = cur_pr = cur_xirr = None
     if st["rounds"] > 0 and last_tp is not None:
-        cur_invested = st["invested"]
-        if st["invested"] > 0:
-            cur_pr = end_value / st["invested"] - 1.0
-            cur_flows = [(d, a) for d, a in st["flows"] if d > last_tp]
-            cur_flows.append((dates[-1], end_value))
-            cur_xirr = (xirr(cur_flows)
-                        if (dates[-1] - last_tp).days >= min_span_days
+        cur_invested = round(st["realized_invested"], 2)
+        if st["realized_invested"] > 0:
+            cur_pr = st["realized"] / st["realized_invested"]
+            realized_flows = [(d, a) for d, a in st["flows"] if d <= last_tp]
+            cur_xirr = (xirr(realized_flows)
+                        if (last_tp - dates[0]).days >= min_span_days
                         else None)
     return {
         "start": str(dates[0].date()),
@@ -409,11 +412,16 @@ def run_backtest_tp(nav: pd.DataFrame, basic: pd.DataFrame,
                 row[f"{prefix}_profit_rate_nom"] = _or_none(p_res["nom"],
                                                             "profit_rate")
                 if prefix == "full":
-                    # 全史「最近一次止盈后」当前轮三口径字段（与旧引擎
-                    # run_backtest 行键集合一致——tp=0.20 锚点测试依赖）
+                    # 全史「截止上次止盈日（已落袋）」三口径字段（2026-12-01
+                    # 三十二轮：由「止盈后当前轮」改为「开始定投→上次止盈日」
+                    # 已止盈轮次累计投入/收益率/年化，三口径独立防费率漂移）
                     row["full_last_tp"] = _or_none(p_res["gross"], "last_tp")
                     row["full_cur_invested"] = _or_none(p_res["gross"],
                                                         "cur_invested")
+                    row["full_cur_invested_disc"] = _or_none(p_res["disc"],
+                                                             "cur_invested")
+                    row["full_cur_invested_nom"] = _or_none(p_res["nom"],
+                                                            "cur_invested")
                     row["full_cur_profit_rate"] = _or_none(p_res["gross"],
                                                            "cur_profit_rate")
                     row["full_cur_xirr"] = _or_none(p_res["gross"], "cur_xirr")
@@ -556,6 +564,7 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
                 net = _net_redeem(st["lots"], dates, i, a, fee)
                 redeem_fee = value - net
                 st["realized"] += net - st["invested"]
+                st["realized_invested"] += st["invested"]
                 st["rounds"] += 1
                 st["flows"].append((dates[i], net))
                 gap = ((dates[i] - st["last_tp"]).days
@@ -644,10 +653,10 @@ def simulate(dates: pd.DatetimeIndex, adj: np.ndarray,
     复权净值；invested=本轮累计投入；sub_fee/redeem_fee=本轮申购费
     合计/赎回费（无费场景为 0）；net_profit=本轮净收益（回款-投入）。
     res["last_tp"]/["cur_invested"]/["cur_profit_rate"]/["cur_xirr"]：
-    「最近一次止盈后」当前轮（进行中）四字段——止盈日/本轮已投入/
-    本轮市值口径收益率/本轮 XIRR（窗口不足运作期限 min_span_days 置
-    None，缺省 90 天）；rounds=0 全 None
-    （cur_profit_rate 用净赎回口径期末市值，与窗口 profit_rate 一致）。
+    「截止上次止盈日（已落袋）」四字段（2026-12-01 三十二轮口径）——
+    上次止盈日 / 开始定投至上次止盈日已止盈轮次累计投入 / 已落袋净收益率
+    （realized / realized_invested）/ 已止盈轮次 XIRR（开始至上次止盈日
+    不足 min_span_days 置 None，缺省 90 天）；rounds=0 从未止盈全 None。
     """
     return simulate_multi(dates, adj, fee, [take_profit],
                           method=method,
@@ -896,7 +905,7 @@ def _timing_risk_rows(nav: pd.DataFrame, alive_by_code: dict,
 # 代码）时手动 bump**；参数常量（方法清单/止盈档位/费率表/回撤梯度等）由
 # engine_version() 自动纳入哈希（调用时读模块全局，改源码即变），改动即
 # 自动全量，不依赖人的记性。
-ENGINE_VERSION_BASE = "2026-11-28.1"   # 二十八轮：结果行新增 realized 三口径
+ENGINE_VERSION_BASE = "2026-12-01.1"   # 三十二轮：止盈后收益率/年化/投入改「开始→上次止盈日」已落袋口径（并修 cur_xirr 重复追加）
 
 
 def engine_version(*extra) -> str:

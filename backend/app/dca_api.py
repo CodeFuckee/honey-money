@@ -136,9 +136,10 @@ _LIST_COLS = ["code", "name", "fund_type", "alive", "scale_yi",
               "vol_all", "vol_down_all", "mdd_all", "sharpe_all",
               "roll_vol", "vol_pctile", "risk_score",
               "osc_per_year", "osc_pctile",
-              # 「最近一次止盈后」当前轮（全史窗口；未止盈基金全 NULL）
+              # 「截止上次止盈日（已落袋）」口径（全史窗口；未止盈基金全 NULL）
               "full_last_tp", "full_last_tp_disc", "full_last_tp_nom",
-              "full_cur_invested",
+              "full_cur_invested", "full_cur_invested_disc",
+              "full_cur_invested_nom",
               "full_cur_profit_rate", "full_cur_profit_rate_disc",
               "full_cur_profit_rate_nom",
               "full_cur_xirr", "full_cur_xirr_disc", "full_cur_xirr_nom"]
@@ -462,7 +463,7 @@ SELECT r.tp, r.code, r.name, r.fund_type, r.alive, r.scale_yi, r.scale_date,
        rm.roll_vol, rm.vol_pctile, rm.risk_score,
        rm.osc_per_year, rm.osc_pctile,
        r.full_last_tp, r.full_last_tp_disc, r.full_last_tp_nom,
-       r.full_cur_invested,
+       r.full_cur_invested, r.full_cur_invested_disc, r.full_cur_invested_nom,
        r.full_cur_profit_rate, r.full_cur_profit_rate_disc,
        r.full_cur_profit_rate_nom,
        r.full_cur_xirr, r.full_cur_xirr_disc, r.full_cur_xirr_nom
@@ -658,8 +659,9 @@ def fetch_dca_tp_list(dsn: str, *, tp: float = TAKE_PROFIT, q: str = "",
                 r[k] = round(r[k], 4) if r[k] is not None else None
             r["scale_yi"] = round(r["scale_yi"], 2) if r["scale_yi"] is not None else None
             # 总收益额 = 总收益率×总投入（前端行内计算）的分母，2 位即可
-            r["full_invested"] = (round(r["full_invested"], 2)
-                                  if r["full_invested"] is not None else None)
+            for k in ("full_invested", "full_cur_invested",
+                      "full_cur_invested_disc", "full_cur_invested_nom"):
+                r[k] = round(r[k], 2) if r[k] is not None else None
             r["age_years"] = (round((ref - r["full_start"]).days / 365.25, 1)
                               if ref and r["full_start"] else None)
             r.pop("full_start", None)
@@ -983,7 +985,7 @@ def fetch_dca_tp_rounds(dsn: str, code: str, fee: str = "nom",
 _TP_SUMMARY_SQL = """
 SELECT tp, full_start,
        full_last_tp, full_last_tp_disc, full_last_tp_nom,
-       full_cur_invested,
+       full_cur_invested, full_cur_invested_disc, full_cur_invested_nom,
        full_cur_profit_rate, full_cur_profit_rate_disc,
        full_cur_profit_rate_nom,
        full_cur_xirr, full_cur_xirr_disc, full_cur_xirr_nom,
@@ -994,13 +996,12 @@ FROM fund_dca_tp_result WHERE code = %s AND method = %s ORDER BY tp
 
 def fetch_dca_tp_summary(dsn: str, code: str,
                          method: str = "amount") -> dict:
-    """单基金全阈值窗口信息汇总 +「最近一次止盈后」当前轮（全史窗口）。
+    """单基金全阈值窗口信息汇总 +「截止上次止盈日（已落袋）」口径（全史窗口）。
 
-    每阈值一行带窗口起始与运作年限；「最近一次止盈后」当前轮十二字段
-    （2026-11-19；未止盈基金全 NULL）。年化/总收益率指标统一全史口径
-    （2026-11-25 十七轮：w10 年化/总收益率指标退役，排序/统计/对比卡/
-    弹窗指标卡取 full_cur_* 与排行 full_* 列）。method 切定投方式
-    （DCA_METHODS，前端弹窗跟随页面级 tab）。降级约定同旧端点。
+    每阈值一行带窗口起始与运作年限；「截止上次止盈日」已落袋三口径字段
+    （2026-12-01 三十二轮：开始定投至最近一次止盈日已止盈轮次累计投入、
+    净收益率、XIRR 与已落袋收益；未止盈基金前三项全 NULL、已落袋收益恒 0）。
+    method 切定投方式（DCA_METHODS，前端弹窗跟随页面级 tab）。降级约定同旧端点。
     """
     method_val = method if method in DCA_METHODS else "amount"
 
@@ -1018,26 +1019,31 @@ def fetch_dca_tp_summary(dsn: str, code: str,
                 "full_last_tp": r[2].isoformat() if r[2] else None,
                 "full_last_tp_disc": r[3].isoformat() if r[3] else None,
                 "full_last_tp_nom": r[4].isoformat() if r[4] else None,
-                "full_cur_invested": r[5],
-                "full_cur_profit_rate": (round(r[6], 4)
-                                         if r[6] is not None else None),
-                "full_cur_profit_rate_disc": (round(r[7], 4)
-                                              if r[7] is not None else None),
-                "full_cur_profit_rate_nom": (round(r[8], 4)
-                                             if r[8] is not None else None),
-                "full_cur_xirr": round(r[9], 4) if r[9] is not None else None,
-                "full_cur_xirr_disc": (round(r[10], 4)
-                                       if r[10] is not None else None),
-                "full_cur_xirr_nom": (round(r[11], 4)
-                                      if r[11] is not None else None),
+                "full_cur_invested": (round(r[5], 2)
+                                      if r[5] is not None else None),
+                "full_cur_invested_disc": (round(r[6], 2)
+                                           if r[6] is not None else None),
+                "full_cur_invested_nom": (round(r[7], 2)
+                                          if r[7] is not None else None),
+                "full_cur_profit_rate": (round(r[8], 4)
+                                         if r[8] is not None else None),
+                "full_cur_profit_rate_disc": (round(r[9], 4)
+                                              if r[9] is not None else None),
+                "full_cur_profit_rate_nom": (round(r[10], 4)
+                                             if r[10] is not None else None),
+                "full_cur_xirr": round(r[11], 4) if r[11] is not None else None,
+                "full_cur_xirr_disc": (round(r[12], 4)
+                                       if r[12] is not None else None),
+                "full_cur_xirr_nom": (round(r[13], 4)
+                                      if r[13] is not None else None),
                 # 已落袋收益三口径（2026-11-三十轮，弹窗卡数据源；引擎直出
                 # 列，从未止盈恒 0 元非 NULL，金额 2 位圆整）
-                "full_realized": (round(r[12], 2)
-                                  if r[12] is not None else None),
-                "full_realized_disc": (round(r[13], 2)
-                                       if r[13] is not None else None),
-                "full_realized_nom": (round(r[14], 2)
-                                      if r[14] is not None else None)}
+                "full_realized": (round(r[14], 2)
+                                  if r[14] is not None else None),
+                "full_realized_disc": (round(r[15], 2)
+                                       if r[15] is not None else None),
+                "full_realized_nom": (round(r[16], 2)
+                                      if r[16] is not None else None)}
                for r in rows]
         return {"status": "up", "code": code, "method": method_val, "rows": out}
     return _safe(run, {"status": "down", "detail": "pg unreachable",

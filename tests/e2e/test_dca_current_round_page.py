@@ -7,11 +7,11 @@
 - E2E-446 P1 费率口径切换：切「不含费」→ 两列取原列（+12.0% / +45.0%）；
 - E2E-447 P1 列显隐：MultiSelect 取消勾选「止盈后年化」→ 表头消失，
   重新勾选恢复；
-- E2E-448 P1 弹窗四卡：详情弹窗「止盈后当前轮」四卡（上次止盈日·全史 /
-  本轮已投入 / 止盈后收益率 / 止盈后年化）按弹窗费率口径（nom）渲染
-  summary 当前档位行（2025-03-17 / 21,000 元 / +11.0% / +43.0%）；
-- E2E-449 P1 弹窗费率切换：切 gross → 四卡取原列（2025-03-14 /
-  +12.0% / +45.0%，已投入不变）。
+- E2E-448 P1 弹窗五卡：详情弹窗「截止上次止盈日（已落袋）」卡组（上次止盈日 /
+  已落袋投入 / 止盈后收益率 / 止盈后年化）按弹窗费率口径（nom）渲染
+  summary 当前档位行（2025-03-17 / 20,000 元 / +11.0% / +43.0%）；
+- E2E-449 P1 弹窗费率切换：切 gross → 卡组取原列（2025-03-14 /
+  21,000 元 / +12.0% / +45.0%，已落袋投入随费率口径切换）。
 运行：python -m pytest tests/e2e/test_dca_current_round_page.py
 """
 
@@ -31,7 +31,8 @@ from test_fund_dca_tp_page import TP_COMPARE_BODY
 CUR_FIELDS = {
     "full_last_tp": "2025-03-14", "full_last_tp_disc": "2025-03-14",
     "full_last_tp_nom": "2025-03-17",
-    "full_cur_invested": 21000,
+    "full_cur_invested": 21000, "full_cur_invested_disc": 20500,
+    "full_cur_invested_nom": 20000,
     "full_cur_profit_rate": 0.12, "full_cur_profit_rate_disc": 0.115,
     "full_cur_profit_rate_nom": 0.11,
     "full_cur_xirr": 0.45, "full_cur_xirr_disc": 0.44,
@@ -189,23 +190,23 @@ class TestDcaCurrentRound:
               ).to_be_visible()
 
     def test_modal_cards_render(self, servers, page, mock_cur):
-        """E2E-448：详情弹窗「止盈后当前轮」四卡按弹窗费率（nom）渲染
-        summary 当前档位行：2025-03-17 / 21,000 元 / +11.0% / +43.0%。"""
+        """E2E-448：详情弹窗「截止上次止盈日」卡组按弹窗费率（nom）渲染
+        summary 当前档位行：2025-03-17 / 20,000 元 / +11.0% / +43.0%。"""
         _, frontend_port = servers
         dlg = _open_detail(page, frontend_port)
         grid = dlg.locator(".dc-grid").nth(1)
         expect(grid).to_contain_text("上次止盈日")
         expect(grid).to_contain_text("2025-03-17")
-        expect(grid).to_contain_text("本轮已投入")
-        expect(grid).to_contain_text("21,000 元")
+        expect(grid).to_contain_text("已落袋投入")
+        expect(grid).to_contain_text("20,000 元")
         expect(grid).to_contain_text("止盈后收益率")
         expect(grid).to_contain_text("+11.0%")
         expect(grid).to_contain_text("止盈后年化")
         expect(grid).to_contain_text("+43.0%")
 
     def test_modal_fee_switch_follows(self, servers, page, mock_cur):
-        """E2E-449：弹窗内切 gross → 四卡取原列（2025-03-14 / +12.0% /
-        +45.0%，本轮已投入与费用无关保持 21,000 元）。"""
+        """E2E-449：弹窗内切 gross → 卡组取原列（2025-03-14 / 21,000 元 /
+        +12.0% / +45.0%，已落袋投入随费率口径切换）。"""
         _, frontend_port = servers
         dlg = _open_detail(page, frontend_port)
         dlg.locator("[data-modal-fee='gross']").click()

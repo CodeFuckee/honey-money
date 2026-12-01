@@ -28,9 +28,10 @@ _COLS = ["code", "name", "fund_type", "alive", "scale_yi", "scale_date",
          "w10_rounds_disc", "w10_rounds_nom", "full_rounds_disc",
          "full_rounds_nom", "w10_profit_rate_disc", "w10_profit_rate_nom",
          "full_profit_rate_disc", "full_profit_rate_nom",
-         # 「最近一次止盈后」当前轮（全史窗口，2026-11-19）
+         # 「截止上次止盈日（已落袋）」口径（全史窗口，2026-12-01 三十二轮：
+         # 开始定投至最近一次止盈日已止盈轮次累计投入/收益率/年化，三口径独立）
          "full_last_tp", "full_last_tp_disc", "full_last_tp_nom",
-         "full_cur_invested",
+         "full_cur_invested", "full_cur_invested_disc", "full_cur_invested_nom",
          "full_cur_profit_rate", "full_cur_profit_rate_disc",
          "full_cur_profit_rate_nom",
          "full_cur_xirr", "full_cur_xirr_disc", "full_cur_xirr_nom",
@@ -48,7 +49,8 @@ _FLOAT_COLS = {"scale_yi", "w10_invested", "w10_final_value", "w10_profit_rate",
                "w10_xirr_disc", "w10_xirr_nom", "full_xirr_disc", "full_xirr_nom",
                "w10_profit_rate_disc", "w10_profit_rate_nom",
                "full_profit_rate_disc", "full_profit_rate_nom",
-               "full_cur_invested",
+               "full_cur_invested", "full_cur_invested_disc",
+               "full_cur_invested_nom",
                "full_cur_profit_rate", "full_cur_profit_rate_disc",
                "full_cur_profit_rate_nom",
                "full_cur_xirr", "full_cur_xirr_disc", "full_cur_xirr_nom",
@@ -96,9 +98,11 @@ CREATE TABLE IF NOT EXISTS fund_dca_tp_result (
   full_profit_rate_disc DOUBLE PRECISION, full_profit_rate_nom DOUBLE PRECISION,
   gap_avg_days DOUBLE PRECISION, gap_min_days INTEGER, gap_max_days INTEGER,
   gap_avg_days_disc DOUBLE PRECISION, gap_avg_days_nom DOUBLE PRECISION,
-  -- 「最近一次止盈后」当前轮（全史窗口，2026-11-19，与旧表同组十列）
+  -- 「截止上次止盈日（已落袋）」三口径（全史窗口，2026-12-01 三十二轮）
   full_last_tp DATE, full_last_tp_disc DATE, full_last_tp_nom DATE,
   full_cur_invested DOUBLE PRECISION,
+  full_cur_invested_disc DOUBLE PRECISION,
+  full_cur_invested_nom DOUBLE PRECISION,
   full_cur_profit_rate DOUBLE PRECISION,
   full_cur_profit_rate_disc DOUBLE PRECISION,
   full_cur_profit_rate_nom DOUBLE PRECISION,
@@ -172,6 +176,8 @@ ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_last_tp DATE;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_last_tp_disc DATE;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_last_tp_nom DATE;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_invested DOUBLE PRECISION;
+ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_invested_disc DOUBLE PRECISION;
+ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_invested_nom DOUBLE PRECISION;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_profit_rate DOUBLE PRECISION;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_profit_rate_disc DOUBLE PRECISION;
 ALTER TABLE fund_dca_tp_result ADD COLUMN IF NOT EXISTS full_cur_profit_rate_nom DOUBLE PRECISION;

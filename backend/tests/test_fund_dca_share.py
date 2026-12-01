@@ -267,6 +267,7 @@ def _tp_row(code="000001", tp=0.15, method="amount"):
          "full_profit_rate_disc": 0.24, "full_profit_rate_nom": 0.23,
          "full_last_tp": None, "full_last_tp_disc": None,
          "full_last_tp_nom": None, "full_cur_invested": None,
+         "full_cur_invested_disc": None, "full_cur_invested_nom": None,
          "full_cur_profit_rate": None, "full_cur_profit_rate_disc": None,
          "full_cur_profit_rate_nom": None,
          "full_cur_xirr": None, "full_cur_xirr_disc": None,

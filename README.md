@@ -108,9 +108,10 @@ backend/            Python 后端（FastAPI）
                       排行两端点行内附时机列 dd_current/days_since_peak/dip_band
                       （LEFT JOIN fund_dip_timing）并支持五维度区间筛选参数
                       （age/gap/xirr/dd/pr 边界，语义同 timing 端点）+
-                      「最近一次止盈后」当前轮十字段 full_last_tp(+_disc/_nom)/
-                      full_cur_invested/full_cur_profit_rate(+_disc/_nom)/
-                      full_cur_xirr(+_disc/_nom)（全史窗口，2026-11-19；
+                      「截止上次止盈日（已落袋）」十二字段 full_last_tp(+_disc/_nom)/
+                      full_cur_invested(+_disc/_nom)/full_cur_profit_rate(+_disc/_nom)/
+                      full_cur_xirr(+_disc/_nom)（全史窗口，2026-12-01 三十二轮改
+                      自开始定投至上次止盈日已止盈轮次口径，不含当前持仓浮盈浮亏；
                       summary 端点行内同附，弹窗按 tp/fee 切换取值）+
                       /api/funds/dca/pause-experiment（熊市断缴实验市场级：
                       子样本×口径 A/B/C/D 配对统计 + meta + 案例基金）+
@@ -237,9 +238,10 @@ frontend/           Vue3 + Vite 前端
                       净值曲线叠加全部档位止盈三角、按档位着色、当前档高亮；弹窗内可切
                       费率口径（局部状态），统计卡含总收益率/年化 XIRR（近 10 年、
                       随止盈点与费率口径，数据源 /api/funds/dca/tp/{code}/summary）
-                      + 「止盈后当前轮」四卡（2026-11-19：上次止盈日/本轮已投入/
-                      止盈后收益率/止盈后年化，全史窗口，随弹窗止盈点与费率
-                      口径联动，未止盈显示 —））；
+                      + 「截止上次止盈日（已落袋）」五卡（2026-12-01 三十二轮：
+                      上次止盈日/已落袋投入/止盈后收益率/止盈后年化/已落袋收益，
+                      全史开始定投至上次止盈日统一口径，不含当前持仓浮盈浮亏，
+                      随弹窗止盈点与费率口径联动，未止盈显示 —））；
                       下方「年限 × 规模 × 年化」
                       可旋转三维散点，年化口径三档切换（默认含费·申购
                       名义；不含费/含费·申购一折可选——申赎费用建模见

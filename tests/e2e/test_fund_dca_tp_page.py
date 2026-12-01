@@ -559,7 +559,7 @@ class TestDcaTp:
         row = page.locator(".tp-compare tbody tr", has_text="20%")
         expect(row).to_contain_text("7,000 元")
         expect(row).to_contain_text("6,700 元")
-        expect(page.locator("p.note").filter(has_text="已落袋收益")
+        expect(page.locator("p.note").filter(has_text="已落袋收益").first
               ).to_contain_text("不含当前持仓浮盈浮亏")   # 口径注脚
         # 旧行为不回退：总收益额列仍在
         expect(row).to_contain_text("17,000 元")

@@ -6,6 +6,36 @@
 ## [Unreleased]
 
 ### Fixed
+- **「止盈后收益率 / 止盈后年化」改「开始定投→上次止盈日」已落袋口径并修复年化
+  重复计入 bug（2026-12-01 三十二轮）**：用户核查 110030 弹窗时指出「止盈后
+  收益率」应是**自开始定投到上次止盈日**的收益率与年化（原 11-19 口径算的是
+  上次止盈日之后仍在进行的当前轮，且 `_finalize_tp_state` 第 309 行对已含期末
+  回款的 `st["flows"]` 重复追加了一次 `end_value`，把 `cur_xirr` 期末市值双倍
+  计入，致使 110030 当前轮 6.3 年仅赚 +3.0% 却算出 +24.0% 虚假年化）。
+  修复与统一口径：
+  - **引擎 `dca_backtest.py`**：状态机逐费率独立累计 `realized_invested`
+    （Σ已止盈轮次投入现金）；`_finalize_tp_state` 计算 `cur_invested =
+    realized_invested`、`cur_profit_rate = realized / realized_invested`、
+    `cur_xirr = xirr([f for f in flows if d <= last_tp])`（严格不含止盈后当前轮
+    现金流与重复 `end_value`，起止跨度 `(last_tp - dates[0]).days < min_span_days`
+    时置 None；末日恰止盈自然满足 `cur_* ≡ full_*` 精确等价；从未止盈全 None）；
+    `run_backtest_tp` 输出 `full_cur_invested_disc/_nom` 三口径独立（外扣费率
+    不同会导致止盈日与轮次漂移）；`ENGINE_VERSION_BASE` bump → `2026-12-01.1`
+    触发夜更 staged 全量自动回填。以 110030（回撤加码·35%·含费名义，截至 2026-11-27）
+    实证：3 轮已止盈，已落袋投入 139,000 元、已落袋收益 50,819 元、止盈后收益率
+    **+36.6%**（50,818.73 / 139,000）、止盈后年化 **+26.1%**，五卡严丝合缝同口径；
+  - **存储 & API**：`fund_dca_tp_result` 幂等补 `full_cur_invested_disc/_nom` 两列
+    （生产已提前 `ADD COLUMN IF NOT EXISTS` 无痛到位），`_TP_LIST_SQL` 与
+    `_TP_SUMMARY_SQL`（15→17 列）透出并 2 位圆整；
+  - **前端 `App.vue`**：详情弹窗卡组第二卡「本轮已投入」改名「已落袋投入」并按
+    费率口径取值，排行表两列/弹窗五卡/底部口径注脚同步更新为「开始定投→上次止盈日
+    已落袋口径（不含当前持仓浮盈浮亏）」。
+  - **测试**：`test_dca_current_round.py` 重写引擎锚（精确 `xirr(d <= last_tp)` 防
+    重复追加回潮、止盈后暴跌/上涨独立性锚、多轮累计锚、末日恰止盈等价锚、含费三口径
+    `realized/cur_invested == cur_profit_rate` 锚）+ `test_settings.py` /
+    `test_dip_report.py` / `test_fund_dca_tp.py` / `test_dca_dirty.py` /
+    `test_fund_dca_share.py` / E2E-448/449 同步；后端全量 **990 passed**（+1）、
+    E2E 全量 **196 passed**。
 - **爬虫统计卡大表扫描拖垮全站查询——「数据库不可达：SyntaxError」假故障
   与切换策略分钟级卡顿（2026-12-01 三十一轮）**：用户报告基金表格页显示
   「数据库不可达：SyntaxError: Unexpected token '<', "<html> <h"…」，且

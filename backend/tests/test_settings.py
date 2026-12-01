@@ -152,11 +152,12 @@ class TestEngineMinSpan:
         assert res["xirr"] is not None
 
     def test_cur_xirr_follows_param(self):
-        """止盈后当前轮同规则：01-15 止盈 → 距末日 60 天，默认 None、
-        min_span_days=60 解出、61 再度置 None。"""
+        """截止上次止盈日已落袋年化同规则：第 60 天（03-01）止盈 → 开始定投至
+        止盈日跨度恰 60 天，默认 90 天置 None、min_span_days=60 解出、
+        61 再度置 None。"""
         from app import dca_backtest as mod
-        g = np.zeros(75)
-        g[14] = 0.25
+        g = np.zeros(120)
+        g[60] = 0.35      # 2024-03-01（第 60 天）跳空越过 20% 止盈线（含当日第 3 期买入）
         dates, adj = _series(g)
         assert mod.simulate(dates, adj)["cur_xirr"] is None
         res = mod.simulate(dates, adj, min_span_days=60)
