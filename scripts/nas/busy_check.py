@@ -9,8 +9,13 @@
 - full_busy=1（backtest_full_run 有 running/canceling 行）→ 延后重建
   backend（教学页全量回测仍在 backend 进程）
 
-容错：表不存在（守门上线初旧容器还没有 task_runtime）或 PG 抖动 → 该项
-视为 0（守门是尽力保护而非部署前置条件；误闲由 worker 启动清理兜底）。
+容错（2026-12-02 三十四轮改 fail-closed）：查询失败（PG 连不上/超时）按
+**忙**处理——夜更回测自压 PG 很重，守门查询恰在此时最易失败；原「异常视
+为空闲」会让误闲的重建直接杀掉夜更（11-30/12-01 连续两晚 03:00 定时补部署
+误判空闲重建容器，夜更在第 6/8 个方法被杀），误忙只让 backend/worker 的
+重建延后最多 1 小时（每小时 catchup 补上），代价小得多。表不存在
+（守门上线初旧容器还没有 task_runtime）仍视为空闲——那是「确认无」而非
+「查不到」。
 本地自测：DATABASE_URL=postgresql://… python scripts/nas/busy_check.py
 """
 
@@ -19,17 +24,31 @@ import os
 import psycopg
 
 
-def q(sql: str) -> bool:
+def q(sql: str):
+    """True=有运行行；False=确认无（含表不存在）；None=查询失败按忙。"""
     try:
         with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5) as c:
             return c.execute(sql).fetchone() is not None
+    except psycopg.errors.UndefinedTable:
+        return False   # 守门上线初旧库没有新表 = 确认无运行行
     except Exception:
-        return False
+        return None
 
 
-crawl = q("SELECT 1 WHERE EXISTS (SELECT 1 FROM task_runtime "
-          "WHERE phase IN ('queued','running'))") \
-        or q("SELECT 1 FROM crawl_run WHERE finished_at IS NULL LIMIT 1")
-full = q("SELECT 1 FROM backtest_full_run "
-         "WHERE status IN ('running','canceling') LIMIT 1")
-print(int(crawl), int(full))
+def busy(flags) -> int:
+    """任一 True=忙；无 True 但有 None（查询失败）=按忙；全部 False=空闲。"""
+    if any(v is True for v in flags):
+        return 1
+    return 1 if any(v is None for v in flags) else 0
+
+
+_SQL_TASK_RUNTIME = ("SELECT 1 FROM task_runtime "
+                     "WHERE phase IN ('queued','running')")
+_SQL_CRAWL_RUN = "SELECT 1 FROM crawl_run WHERE finished_at IS NULL LIMIT 1"
+_SQL_FULL_RUN = ("SELECT 1 FROM backtest_full_run "
+                 "WHERE status IN ('running','canceling') LIMIT 1")
+
+if __name__ == "__main__":
+    crawl = [q(_SQL_TASK_RUNTIME), q(_SQL_CRAWL_RUN)]
+    full = [q(_SQL_FULL_RUN)]
+    print(busy(crawl), busy(full))

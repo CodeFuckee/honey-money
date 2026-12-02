@@ -42,9 +42,11 @@
 #                调度宿主；之后多延几小时无害，catchup 会补）
 #   FULL_BUSY  = backtest_full_run 有 running/canceling 行
 #                → 延后重建 backend（教学页全量回测仍在 backend 进程）
-# 表不存在（如首次上 task_runtime 时旧容器还是老代码）或 PG 抖动 → 视为
-# 空闲：守门是尽力保护而非部署前置条件，误闲的代价由「worker 启动清理
-# 遗留运行」兜住（app/startup.py cleanup_interrupted_runs）。
+# 表不存在（如首次上 task_runtime 时旧容器还是老代码）→ 视为空闲（「确认
+# 无」）；PG 连接失败/超时 → **按忙处理**（fail-closed，2026-12-02 三十四轮）：
+# 夜更回测自压 PG 很重，守门查询恰在此时最易失败——原「异常视为空闲」的
+# fail-open 让误闲重建连杀两晚夜更（03:00 定时补部署在第 6/8 个方法重建容器）；
+# 误忙只延后 worker/backend 重建最多 1 小时（每小时 catchup 补上）。
 .nas-busy-query: &nas-busy-query |
   busy_query() {
     CRAWL_BUSY=0; FULL_BUSY=0
