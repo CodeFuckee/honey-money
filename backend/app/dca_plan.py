@@ -34,6 +34,31 @@ from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
 
 _PLAN_FEE = "disc"   # A 类申购一折：个人定投的实际成交口径
 
+# 手动删除的买入期次（2026-12-02 三十七轮）：「这一期没买」的事实标记，
+# 与方式/止盈线无关（没买就是没买）；计划重放时跳过该期并消耗当月。
+_DELETED_DDL = """
+CREATE TABLE IF NOT EXISTS fund_dca_plan_deleted_buys (
+  code       VARCHAR(10) NOT NULL,
+  buy_date   DATE NOT NULL,
+  deleted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (code, buy_date)
+);
+"""
+
+
+def _ensure_deleted_table(conn):
+    """幂等建表（首次使用时调用）。"""
+    with conn.cursor() as cur:
+        cur.execute(_DELETED_DDL)
+
+
+def _load_deleted(conn, code: str) -> list[str]:
+    """该基金全部已删除的买入日期（ISO 串升序）。"""
+    with conn.cursor() as cur:
+        cur.execute("SELECT buy_date FROM fund_dca_plan_deleted_buys "
+                    "WHERE code = %s ORDER BY buy_date", (code,))
+        return [r[0].isoformat() for r in cur.fetchall()]
+
 
 def _mult_of(method: str, dd: float | None):
     """回撤梯度方式的倍数预估（dd 为 None 或非梯度方式 → None）。"""
@@ -45,18 +70,23 @@ def _mult_of(method: str, dd: float | None):
 
 def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
                method: str, tp: float, base: float, buy_day: int,
-               start: str) -> dict:
+               start: str, skip_buy_dates=None) -> dict:
     """从净值帧构建定投计划状态（端点与单测共用的纯计算层）。
 
     nav 需含 code/nav_date/unit_nav/accum_nav/pct_chg（_load_nav 输出）；
-    start 为计划起始日（ISO 串）。返回见 fetch_dca_plan docstring。
+    start 为计划起始日（ISO 串）；skip_buy_dates 为手动删除的买入日期
+    （ISO 串集合，2026-12-02 三十七轮——该期不买入且消耗当月）。
+    返回见 fetch_dca_plan docstring。
     """
     dates, adj = prep_window(nav, None)
     fee = fee_schedules_for(name, fund_type)[_PLAN_FEE]
     start_ts = pd.Timestamp(start)
+    skip_set = ({pd.Timestamp(d).date() for d in skip_buy_dates}
+                if skip_buy_dates else None)
     res = simulate(dates, adj, fee, take_profit=tp, method=method,
                    amount=base, buy_day=buy_day,
-                   not_before=start_ts, record_buys=True)
+                   not_before=start_ts, record_buys=True,
+                   skip_buy_dates=skip_set)
 
     buys = [{"date": d, "nav": n, "mult": m, "amount": a, "shares": s}
             for (d, n, m, a, s) in res["buy_events"]]
@@ -84,14 +114,16 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
         cur_pr = (round(cur_value / cur_invested - 1.0, 4)
                   if cur_invested > 0 and cur_value else None)
 
-    # —— 本月扣款预告（最新净值日所在月尚未买入时）——
+    # —— 本月扣款预告（最新净值日所在月尚未买入、且未被手动删除时）——
+    deleted_months = ({pd.Timestamp(d).strftime("%Y-%m")
+                       for d in (skip_buy_dates or [])})
     end_date = dates[-1]
     last_buy_month = None
     if buys:
         last_buy_month = pd.Timestamp(buys[-1]["date"]).strftime("%Y-%m")
     cur_month = end_date.strftime("%Y-%m")
     pending = None
-    if last_buy_month != cur_month:
+    if last_buy_month != cur_month and cur_month not in deleted_months:
         dd = float(adj[-1] / max(adj) - 1.0)   # 历史最高含当日（引擎同口径）
         mult = _mult_of(method, dd)
         pending = {"month": cur_month,
@@ -102,14 +134,22 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
                    "amount": (round(base * mult, 2) if mult is not None
                               else None)}
 
-    # —— 下一个扣款日：尚无买入 = 计划首期（起始日后首个净值日）；
-    # 已有买入 = 下月 buy_day 号（本月已扣/已过则顺延）——
+    # —— 下一个扣款日：本月已被删除/已扣款 → 下月 buy_day 号；
+    # 尚无任何买入且起始月未被删除 → 计划首期（起始日）；
+    # 起始月被删除 → 下月 buy_day 号（跳过被删的首期）——
     if not buys:
-        next_buy_date = start
+        if start[:7] in deleted_months:
+            sy, sm = int(start[:4]), int(start[5:7])
+            next_buy_date = (f"{sy + (sm == 12):04d}-{(sm % 12) + 1:02d}"
+                             f"-{buy_day:02d}")
+        else:
+            next_buy_date = start
     else:
         y, mth = end_date.year, end_date.month
+        cur_consumed = (last_buy_month == cur_month
+                        or cur_month in deleted_months)
         next_y, next_m = (y, mth) if (end_date.day < buy_day
-                                      and last_buy_month != cur_month) \
+                                      and not cur_consumed) \
             else (y + (mth == 12), (mth % 12) + 1)
         next_buy_date = f"{next_y:04d}-{next_m:02d}-{buy_day:02d}"
 
@@ -135,6 +175,7 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
         "next_buy_date": next_buy_date,
         "buys": buys,
         "tps": tps,
+        "deleted_buys": sorted(skip_buy_dates) if skip_buy_dates else [],
     }
 
 
@@ -176,6 +217,8 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
 
     def run():
         with psycopg.connect(dsn, connect_timeout=3) as conn:
+            _ensure_deleted_table(conn)
+            deleted = _load_deleted(conn, code_val)
             basic = _load_basic(conn, [code_val])
             if code_val not in basic.index:
                 return {"status": "down",
@@ -187,8 +230,10 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
         row = basic.loc[code_val]
         out = build_plan(nav, row["name"], row["fund_type"],
                          method=method_val, tp=tp_val, base=base_val,
-                         buy_day=buy_day_val, start=start_val)
+                         buy_day=buy_day_val, start=start_val,
+                         skip_buy_dates=deleted)
         out["status"] = "up"
+        out["deleted_buys"] = deleted
         out["reference"] = None
         return out
 
@@ -327,5 +372,61 @@ def register_dca_plan_route(app):
                                        "/".join(f"{t:g}" for t in TP_THRESHOLDS))
         return run_fund_backtest(config.DATABASE_URL, code,
                                  method=method_val, tp=tp_val)
+
+    @app.post("/api/funds/dca/plan/delete-buy")
+    def post_delete_buy(body: dict):
+        """标记某期买入为「未买/删除」（三十七轮）：body {code, date}——
+        写入删除标记表；计划重放跳过该期（消耗当月），状态/轮次随之重算。
+        与方式/止盈线无关（没买就是没买）。"""
+        body = body or {}
+        code = str(body.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            raise HTTPException(status_code=400, detail="code 须为 6 位数字")
+        try:
+            buy_date = dt.date.fromisoformat(str(body.get("date") or ""))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="date 须为 ISO 日期")
+        try:
+            with psycopg.connect(config.DATABASE_URL, connect_timeout=3) as conn:
+                _ensure_deleted_table(conn)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO fund_dca_plan_deleted_buys "
+                        "(code, buy_date) VALUES (%s, %s) "
+                        "ON CONFLICT (code, buy_date) DO NOTHING",
+                        (code, buy_date))
+                    conn.commit()
+                deleted = _load_deleted(conn, code)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            return {"status": "down", "detail": str(exc)}
+        return {"status": "up", "code": code, "deleted": deleted}
+
+    @app.post("/api/funds/dca/plan/restore-buy")
+    def post_restore_buy(body: dict):
+        """恢复被手动删除的买入期次（误删恢复/实际已补买）。"""
+        body = body or {}
+        code = str(body.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            raise HTTPException(status_code=400, detail="code 须为 6 位数字")
+        try:
+            buy_date = dt.date.fromisoformat(str(body.get("date") or ""))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="date 须为 ISO 日期")
+        try:
+            with psycopg.connect(config.DATABASE_URL, connect_timeout=3) as conn:
+                _ensure_deleted_table(conn)
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM fund_dca_plan_deleted_buys "
+                                "WHERE code = %s AND buy_date = %s",
+                                (code, buy_date))
+                    conn.commit()
+                deleted = _load_deleted(conn, code)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            return {"status": "down", "detail": str(exc)}
+        return {"status": "up", "code": code, "deleted": deleted}
 
     return app

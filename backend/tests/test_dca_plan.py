@@ -364,3 +364,172 @@ class TestBacktestFundRoute:
         client = TestClient(create_app())
         paths = {r.path for r in client.app.routes}
         assert "/api/funds/dca/backtest-fund" in paths
+
+
+# ===== 三十七轮：手动删除买入期次（skip_buy_dates + 删除标记表） =====
+
+class TestSkipBuyDates:
+    def test_skip_consumes_month_no_late_buy(self):
+        """skip_buy_dates：被删期「消耗当月」——不会顺延到本月更晚的净值日；
+        下期 = 下月 buy_day。"""
+        g = np.full(80, 0.001)   # 01-01~03-20
+        dates, adj = _series(g)
+        res = simulate(dates, adj, take_profit=99.0, method="amount",
+                       buy_day=10, record_buys=True,
+                       skip_buy_dates={"2024-01-10"})
+        buy_dates = [b[0] for b in res["buy_events"]]
+        assert buy_dates == ["2024-02-10", "2024-03-10"]   # 1 月被删且不顺延
+        assert res["invested"] == pytest.approx(2000.0)
+
+    def test_skip_kickoff_consumes_kickoff(self):
+        """skip 起始期（kickoff）：首期不买入，kickoff 资格消耗——下期 =
+        下月 buy_day（不再享受不受日号约束的首买）。"""
+        g = np.full(80, 0.001)
+        dates, adj = _series(g)
+        res = simulate(dates, adj, take_profit=99.0, method="amount",
+                       buy_day=10, not_before=pd.Timestamp("2024-01-02"),
+                       record_buys=True, skip_buy_dates={"2024-01-02"})
+        assert [b[0] for b in res["buy_events"]] == \
+            ["2024-02-10", "2024-03-10"]
+
+    def test_no_skip_default_unchanged(self):
+        """skip_buy_dates=None：行为与旧版逐字节一致（缺省不变量）。"""
+        g = np.full(80, 0.001)
+        dates, adj = _series(g)
+        r1 = simulate(dates, adj, take_profit=99.0, record_buys=True)
+        r2 = simulate(dates, adj, take_profit=99.0, record_buys=True,
+                      skip_buy_dates=None)
+        assert r1 == r2
+
+
+class TestBuildPlanSkip:
+    def test_deleted_cur_month_no_pending_next_month(self):
+        """本月期次被删除：无 pending（本月不会扣款）、next = 下月 buy_day、
+        deleted_buys 回显。"""
+        nav = _nav_frame(np.full(40, 0.001))   # 2024-01-01~02-09
+        out = dca_plan.build_plan(nav, "测试A", "指数型-股票",
+                                  method="dd_ladder", tp=0.99, base=1000,
+                                  buy_day=10, start="2024-01-05",
+                                  skip_buy_dates={"2024-01-05"})
+        assert out["buys"] == []               # 起始期被删（2/10 未到）
+        assert out["pending_buy"]["month"] == "2024-02"   # 下期预告指向 2 月
+        assert out["next_buy_date"] == "2024-02-10"
+        assert out["deleted_buys"] == ["2024-01-05"]
+
+    def test_deleted_mid_round_reduces_invested(self):
+        """轮中某期被删：该期份额/投入不计入（重算后 invested 减少）、
+        buys 表不含该期。"""
+        g = np.full(100, 0.001)   # 1/10、2/10、3/10 三期
+        nav = _nav_frame(g)
+        full = dca_plan.build_plan(nav, "测试A", "指数型-股票",
+                                   method="amount", tp=0.99, base=1000,
+                                   buy_day=10, start="2024-01-01")
+        cut = dca_plan.build_plan(nav, "测试A", "指数型-股票",
+                                  method="amount", tp=0.99, base=1000,
+                                  buy_day=10, start="2024-01-01",
+                                  skip_buy_dates={"2024-02-10"})
+        assert len(full["buys"]) == 3 and len(cut["buys"]) == 2
+        assert cut["state"]["invested"] == pytest.approx(
+            full["state"]["invested"] - 1000.0)
+        # kickoff 首买落在起始日 2024-01-01（不受 buy_day 约束）
+        assert [b["date"] for b in cut["buys"]] == \
+            ["2024-01-01", "2024-03-10"]
+
+
+# ===== 删除/恢复端点 =====
+
+class _DeletedConn:
+    """删除标记表的最小连接桩：内存集合模拟 INSERT/DELETE/SELECT。"""
+
+    def __init__(self, rows=None):
+        self.rows = {r[0]: r[1] for r in (rows or [])}   # code -> date
+        self.executed = []
+
+    def commit(self):
+        pass
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        up = "INSERT INTO fund_dca_plan_deleted_buys" in sql
+        dele = sql.startswith("DELETE FROM fund_dca_plan_deleted_buys")
+        if up and params:
+            self.rows.setdefault(params[0], params[1])
+        if dele and params:
+            self.rows.pop(params[0], None)
+        self._last = params
+
+    def fetchall(self):
+        if self.executed and self.executed[-1][0].startswith("SELECT buy_date"):
+            code = self._last[0]
+            return [(d,) for d in sorted(v for k, v in self.rows.items()
+                                         if k == code)]
+        return []
+
+
+class TestDeletedBuysEndpoints:
+    def test_delete_then_restore(self, monkeypatch):
+        """删除 → 标记表写入并回显全部删除日期；恢复 → 标记移除。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.dca_plan import register_dca_plan_route
+
+        store = _DeletedConn()
+        app = FastAPI()
+        register_dca_plan_route(app)
+        import app.dca_plan as dp
+        monkeypatch.setattr(dp.psycopg, "connect",
+                            lambda *a, **kw: store)
+        client = TestClient(app)
+        r1 = client.post("/api/funds/dca/plan/delete-buy",
+                         json={"code": "000311", "date": "2026-12-02"})
+        assert r1.status_code == 200
+        assert r1.json()["deleted"] == ["2026-12-02"]
+        r2 = client.post("/api/funds/dca/plan/restore-buy",
+                         json={"code": "000311", "date": "2026-12-02"})
+        assert r2.status_code == 200
+        assert r2.json()["deleted"] == []
+
+    def test_delete_validations(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.dca_plan import register_dca_plan_route
+        app = FastAPI()
+        register_dca_plan_route(app)
+        client = TestClient(app)
+        assert client.post("/api/funds/dca/plan/delete-buy",
+                           json={"code": "abc", "date": "2026-12-02"}
+                           ).status_code == 400
+        assert client.post("/api/funds/dca/plan/delete-buy",
+                           json={"code": "000311", "date": "not-a-date"}
+                           ).status_code == 400
+
+    def test_ensure_ddl_executed(self):
+        """首次使用幂等建表：CREATE TABLE IF NOT EXISTS 在删除前执行。"""
+        from app.dca_plan import register_dca_plan_route
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        store = _DeletedConn()
+        app = FastAPI()
+        register_dca_plan_route(app)
+        import app.dca_plan as dp
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(dp.psycopg, "connect",
+                            lambda *a, **kw: store)
+        try:
+            client = TestClient(app)
+            client.post("/api/funds/dca/plan/delete-buy",
+                        json={"code": "000311", "date": "2026-12-02"})
+            sqls = [s for s, _ in store.executed]
+            assert any("CREATE TABLE IF NOT EXISTS "
+                       "fund_dca_plan_deleted_buys" in s for s in sqls)
+        finally:
+            monkeypatch.undo()

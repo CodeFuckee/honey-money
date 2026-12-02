@@ -471,7 +471,8 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
                    amount: float | None = None,
                    buy_day: int = 1,
                    not_before=None,
-                   record_buys: bool = False) -> dict:
+                   record_buys: bool = False,
+                   skip_buy_dates=None) -> dict:
     """单基金单窗口单遍多阈值：同一净值序列上同时跑多档止盈。
 
     每档阈值一个独立状态机（月度买入/日频触发线/轮次事件与 simulate
@@ -493,7 +494,10 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
       buy_day 日号扣款——「今天第 1 期 + 之后每月 10 号」语义；
     - record_buys：True 时状态机记录每期买入明细 buy_events
       （(日期, 复权净值, 倍数, 现金, 份额)；等份额法倍数为 None）——
-      仅计划页开启，夜更全量不记（省内存）。
+      仅计划页开启，夜更全量不记（省内存）；
+    - skip_buy_dates（2026-12-02 三十七轮）：手动删除的买入日期集合
+      （计划页「该期未买」标记）——该日不买入但**消耗当月**（下期 =
+      下月 buy_day，不会顺延到本月更晚的净值日）；None=无跳过。
 
     method 选定投方式（DCA_METHODS，止盈/清算逻辑各方式共用）：
     - amount（等额，缺省）：每期现金固定 AMOUNT，外扣法折份额；
@@ -532,6 +536,8 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
     amt = float(amount) if amount is not None else AMOUNT
     unit_shares = amt / adj[0]
     nb = pd.Timestamp(not_before) if not_before is not None else None
+    skip = ({pd.Timestamp(d).date() for d in skip_buy_dates}
+            if skip_buy_dates is not None else None)
     ladder = DD_LADDERS.get(method)   # 梯度加码方式的档位表（amount/share 为 None）
     pr_ladder = PROFIT_LADDERS.get(method)   # 浮盈档位表（profit_dd_ladder/pl_ladder 系）
     pl_loss = PL_LOSS_LADDERS.get(method)   # 盈亏阶梯的浮亏半边（pl_ladder 系）
@@ -554,6 +560,9 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
                     and (dates[i].day >= buy_day or is_kickoff)):
                 st["months"].add(m)
                 st["kicked"] = True
+                d_i = dates[i].date()
+                if skip is not None and d_i in skip:
+                    continue   # 手动删除的期次：消耗当月、不买入
                 sh = None   # 本期是否实际买入（pl_ladder 0× 停投期无买入）
                 if method == "share":
                     cash = unit_shares * a * (1.0 if fee is None
@@ -687,7 +696,8 @@ def simulate(dates: pd.DatetimeIndex, adj: np.ndarray,
              amount: float | None = None,
              buy_day: int = 1,
              not_before=None,
-             record_buys: bool = False) -> dict:
+             record_buys: bool = False,
+             skip_buy_dates=None) -> dict:
     """单基金单窗口单阈值：每月首个净值日买入，日频检查止盈。
 
     fee=None 为无费口径（原行为）；给定调度时申购按外扣法折份额
@@ -718,6 +728,7 @@ def simulate(dates: pd.DatetimeIndex, adj: np.ndarray,
                           min_span_days=min_span_days,
                           amount=amount, buy_day=buy_day,
                           not_before=not_before, record_buys=record_buys,
+                          skip_buy_dates=skip_buy_dates,
                           )[take_profit]
 
 

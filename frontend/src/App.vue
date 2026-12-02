@@ -1604,6 +1604,37 @@ const dcaPlanRoundStats = computed(() => {
   return { avgMult: mults.reduce((s, m) => s + m, 0) / mults.length,
            avgMonthly, rounds: mults.length }
 })
+// 手动删除/恢复某期买入（2026-12-02 三十七轮：这一期没买的事实标记，
+// 与方式/止盈线无关；计划重放跳过该期并消耗当月，状态随之重算）
+async function _postPlanBuyOp(op, date) {
+  const r = await fetch(`/api/funds/dca/plan/${op}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: dcaPlanCode.value, date }),
+  })
+  const body = await apiJson(r)
+  if (body.status !== 'up') throw new Error(body.detail || `HTTP ${r.status}`)
+  await loadDcaPlan()   // 计划状态/轮次/预告随删除标记重算刷新
+}
+async function delDcaPlanBuy(date) {
+  try {
+    await _postPlanBuyOp('delete-buy', date)
+    dcaPlanBtOk.value = true
+    dcaPlanBtNote.value = `已删除 ${date} 的买入记录（可在「已删除期次」中恢复）`
+  } catch (e) {
+    dcaPlanBtOk.value = false
+    dcaPlanBtNote.value = apiErrMsg(e)
+  }
+}
+async function restoreDcaPlanBuy(date) {
+  try {
+    await _postPlanBuyOp('restore-buy', date)
+    dcaPlanBtOk.value = true
+    dcaPlanBtNote.value = `已恢复 ${date} 的买入记录`
+  } catch (e) {
+    dcaPlanBtOk.value = false
+    dcaPlanBtNote.value = apiErrMsg(e)
+  }
+}
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
 
 // ===== 519 vs 924 行情对比（数据子页：/api/market/519-924，指数日更任务供数；
@@ -4825,7 +4856,21 @@ watch(
                   <Column field="round" header="轮次" style="width: 90px" bodyClass="num-col">
                     <template #body="{ data }">第 {{ data.round }} 轮</template>
                   </Column>
+                  <Column header="操作" style="width: 72px">
+                    <template #body="{ data }">
+                      <button class="detail-btn" title="这一期实际没有买入——删除后计划状态/轮次随之重算（可恢复）"
+                        @click="delDcaPlanBuy(data.date)">删除</button>
+                    </template>
+                  </Column>
                 </DataTable>
+                <p class="note" v-if="(dcaPlan.body.deleted_buys || []).length"
+                  style="margin: 8px 0 0">
+                  已手动删除的期次：<template v-for="(d, i) in dcaPlan.body.deleted_buys"
+                    :key="d"><span class="mono">{{ d }}</span><button class="detail-btn"
+                      style="margin-left: 4px" @click="restoreDcaPlanBuy(d)">恢复</button><span
+                      v-if="i < dcaPlan.body.deleted_buys.length - 1">、</span></template>
+                  ——删除表示这一期实际没有买入，恢复表示该期已买入或撤销删除
+                </p>
                 <p class="note" v-else style="margin: 0">首期扣款后显示买入记录（净值披露有 T+1 滞后）。</p>
               </div>
 

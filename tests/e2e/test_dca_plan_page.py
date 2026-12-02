@@ -12,7 +12,10 @@
   无止盈轮次时该项显示 —；
 - E2E-511 P1 运行回测按钮（2026-12-02 三十六轮）：点击「运行回测」→
   POST /api/funds/dca/backtest-fund 带 code/method/tp → 成功提示含
-  「回测完成」与轮次/收益摘要，完成后重查计划。
+  「回测完成」与轮次/收益摘要，完成后重查计划；
+- E2E-512 P1 删除/恢复买入期次（2026-12-02 三十七轮）：行内「删除」→
+  POST delete-buy 带 code/date → 期次从表移除、进入「已手动删除的期次」
+  提示；点「恢复」→ POST restore-buy → 期次回到表内。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -100,20 +103,50 @@ BACKTEST_BODY = {"status": "up", "code": "000311", "method": "dd_ladder",
                              "realized": 46414.06, "alive": True}}
 
 
+def _plan_body(deleted=None):
+    import copy
+    b = copy.deepcopy(PLAN_BODY_FULL)
+    if deleted:
+        b["buys"] = [x for x in b["buys"] if x["date"] not in deleted]
+        b["deleted_buys"] = sorted(deleted)
+    return b
+
+
 @pytest.fixture
 def mock_plan_full(page):
     bt_calls = []
+    deleted = set()
 
     def handler(route):
         if route.request.method == "POST":
+            path = urlparse(route.request.url).path
+            if path.endswith("delete-buy"):
+                body = json.loads(route.request.post_data or "{}")
+                deleted.add(body["date"])
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up",
+                                               "code": body["code"],
+                                               "deleted": sorted(deleted)}))
+                return
+            if path.endswith("restore-buy"):
+                body = json.loads(route.request.post_data or "{}")
+                deleted.discard(body["date"])
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up",
+                                               "code": body["code"],
+                                               "deleted": sorted(deleted)}))
+                return
             bt_calls.append(route.request)
             route.fulfill(status=200, content_type="application/json",
                           body=json.dumps(BACKTEST_BODY))
             return
         route.fulfill(status=200, content_type="application/json",
-                      body=json.dumps(PLAN_BODY_FULL))
+                      body=json.dumps(_plan_body(deleted)))
 
+    # plan* 不匹配子路径（Playwright * 不跨 /），删除/恢复需显式注册
     page.route("**/api/funds/dca/plan*", handler)
+    page.route("**/api/funds/dca/plan/delete-buy", handler)
+    page.route("**/api/funds/dca/plan/restore-buy", handler)
     page.route("**/api/funds/dca/backtest-fund", handler)
     return bt_calls
 
@@ -225,3 +258,25 @@ class TestDcaPlanPage:
         expect(note).to_contain_text("46,414 元")
         expect(note).to_contain_text("+18.3%")
         expect(note).to_contain_text("+12.3%")
+
+    def test_delete_and_restore_buy(self, servers, page, mock_plan_full):
+        """E2E-512（三十七轮）：行内「删除」→ POST delete-buy（带 code/date）
+        → 该期从表移除并进入「已手动删除的期次」（含恢复按钮）；点「恢复」
+        → POST restore-buy → 期次回到表内。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        rows = page.locator(".card", has_text="每期买入记录").locator("tbody tr")
+        expect(rows).to_have_count(4)
+        row = rows.first                       # 2026-12-02 第 1 轮
+        expect(row).to_contain_text("2026-12-02")
+        row.get_by_role("button", name="删除").click()
+        # 重查后：表内 3 期、被删期进入「已手动删除的期次」提示
+        expect(rows).to_have_count(3, timeout=10_000)
+        expect(page.locator("p.note", has_text="已手动删除的期次")
+              ).to_contain_text("2026-12-02")
+        # 恢复：期次回到表内、提示消失
+        page.locator("p.note", has_text="已手动删除的期次") \
+            .get_by_role("button", name="恢复").click()
+        expect(rows).to_have_count(4, timeout=10_000)
+        expect(page.locator("p.note", has_text="已手动删除的期次")
+              ).to_have_count(0)
