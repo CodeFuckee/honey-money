@@ -659,6 +659,58 @@ def refresh_alive_method(conn, cutoff, method: str) -> None:
                     "WHERE method = %s", (cutoff, method))
 
 
+# ===== 单基金 × 单方法 × 单止盈线就地替换（2026-12-02 三十六轮：
+# POST /api/funds/dca/backtest-fund 计划页「运行回测」按钮） =====
+# DELETE 精确到 (code, method, tp)——按 code 整删会误伤同基金其他
+# 策略/止盈线的行；不触 fund_dca_tp_meta（全表级戳归日更所有）；
+# 轮次同域替换 + 间隔汇总列按 code 重算（该 code 其他域的轮次仍在表内，
+# _APPLY_GAP_TP_CODED 会一并还原）。
+
+_RESET_GAP_TP_CODE_SCOPED = """
+UPDATE fund_dca_tp_result SET gap_avg_days = NULL, gap_min_days = NULL,
+  gap_max_days = NULL, gap_avg_days_disc = NULL, gap_avg_days_nom = NULL
+WHERE code = %s
+"""
+
+_APPLY_GAP_TP_CODE_SCOPED = """
+UPDATE fund_dca_tp_result r SET
+  gap_avg_days = t.g_avg, gap_min_days = t.g_min, gap_max_days = t.g_max,
+  gap_avg_days_disc = t.d_avg, gap_avg_days_nom = t.n_avg
+FROM (SELECT code, tp, method,
+             avg(gap_days) FILTER (WHERE fee = 'gross') AS g_avg,
+             min(gap_days) FILTER (WHERE fee = 'gross') AS g_min,
+             max(gap_days) FILTER (WHERE fee = 'gross') AS g_max,
+             avg(gap_days) FILTER (WHERE fee = 'disc')  AS d_avg,
+             avg(gap_days) FILTER (WHERE fee = 'nom')   AS n_avg
+      FROM fund_dca_tp_rounds WHERE code = %s
+      GROUP BY code, tp, method) t
+WHERE r.code = t.code AND r.tp = t.tp AND r.method = t.method
+"""
+
+
+def merge_tp_fund_tp(conn, rows: list[dict], rounds_rows: list[tuple],
+                     code: str, method: str, tp: float) -> int:
+    """单基金 × 单方法 × 单止盈线结果+轮次就地替换；事务由调用方提交。
+
+    rows 为 run_backtest_tp(thresholds=(tp,)) 输出（须已回填 alive）。
+    返回合并的结果行数（0 或 1）。"""
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM fund_dca_tp_result "
+                    "WHERE code = %s AND method = %s AND tp = %s",
+                    (code, method, tp))
+        if rows:
+            cur.executemany(_TP_INSERT,
+                            [tuple(r[c] for c in _TP_COLS) for r in rows])
+        cur.execute("DELETE FROM fund_dca_tp_rounds "
+                    "WHERE code = %s AND method = %s AND tp = %s",
+                    (code, method, tp))
+        if rounds_rows:
+            cur.executemany(_TP_UPSERT_ROUND, rounds_rows)
+        cur.execute(_RESET_GAP_TP_CODE_SCOPED, (code,))
+        cur.execute(_APPLY_GAP_TP_CODE_SCOPED, (code,))
+    return len(rows)
+
+
 # ===== 方法级新鲜度（2026-11-26 二十轮，日更逐方法分阶段根治项） =====
 # 每方法一行 (engine, window_end) 戳：日更全量路径逐方法「算完即合并即盖
 # 戳」，被中断的夜晚已合并方法保留并标记新鲜，次晚跳过它们接着算剩余方法

@@ -17,16 +17,20 @@
 """
 
 import datetime as dt
+import re
+import time
 
 import pandas as pd
 import psycopg
+from fastapi import HTTPException
 
-from . import config
+from . import config, dca_store
 from .dca_api import _parse_method, _parse_tp, _safe
 from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
                            TP_THRESHOLDS,
-                           _load_basic, _load_nav,
-                           fee_schedules_for, prep_window, simulate)
+                           _load_basic, _load_nav, _load_scale,
+                           fee_schedules_for, prep_window, run_backtest_tp,
+                           simulate)
 
 _PLAN_FEE = "disc"   # A 类申购一折：个人定投的实际成交口径
 
@@ -217,6 +221,76 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
     return out
 
 
+def run_fund_backtest(dsn: str, code: str, *, method: str,
+                      tp: float) -> dict:
+    """单基金 × 单方法 × 单止盈线立即回测并落库（计划页「运行回测」按钮）。
+
+    复用 run_backtest_tp 全字段行构造（1 个止盈线 × 三费率口径 × 双窗口），
+    经 merge_tp_fund_tp 精确 (code, method, tp) 就地替换——不触全表级
+    meta、不影响同基金其他策略/止盈线的行。alive 按全局口径：该基金最新
+    净值日距全库最新净值日 ≤45 天（_ALIVE_WINDOW_DAYS 同源常量）。
+    日更运行中拒绝（409，防与夜更写事务互撞）；其余异常 200 down 同族。
+    """
+    method_val = _parse_method(method)
+    tp_val = _parse_tp(tp)
+    t0 = time.monotonic()
+
+    def run():
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT finished_at IS NULL FROM crawl_run "
+                            "WHERE source = 'backtest' "
+                            "ORDER BY id DESC LIMIT 1")
+                row = cur.fetchone()
+                if row and row[0]:
+                    raise RuntimeError("回测日更运行中，请稍后再试")
+                cur.execute("SELECT max(nav_date) FROM fund_nav")
+                all_end = cur.fetchone()[0]
+            basic = _load_basic(conn, [code])
+            if code not in basic.index:
+                return {"status": "down",
+                        "detail": f"未找到基金 {code or '（空）'}"}
+            nav = _load_nav(conn, [code])
+            scale_map = _load_scale(conn)
+        if len(nav) < 2:
+            return {"status": "down",
+                    "detail": f"基金 {code} 净值数据不足"}
+        b = basic.loc[code]
+        alive = (all_end is not None and nav["nav_date"].max() >=
+                 pd.Timestamp(all_end) - pd.Timedelta(days=45))
+        rows, rounds_rows = run_backtest_tp(
+            nav, pd.DataFrame({"name": [b["name"]],
+                               "fund_type": [b["fund_type"]],
+                               "delisted": [bool(b["delisted"])]},
+                              index=pd.Index([code], name="code")),
+            {code: scale_map.get(code, {})}, thresholds=(tp_val,),
+            method=method_val)
+        for r in rows:
+            r["alive"] = alive
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            n_rows = dca_store.merge_tp_fund_tp(conn, rows, rounds_rows,
+                                                code, method_val, tp_val)
+            conn.commit()
+        r0 = rows[0]
+        return {"status": "up", "code": code, "method": method_val,
+                "tp": tp_val, "merged_rows": n_rows,
+                "elapsed_ms": round((time.monotonic() - t0) * 1000),
+                "summary": {"rounds": r0.get("full_rounds"),
+                            "invested": r0.get("full_invested"),
+                            "profit_rate": (round(r0["full_profit_rate_disc"], 4)
+                                            if r0.get("full_profit_rate_disc")
+                                            is not None else None),
+                            "xirr": (round(r0["full_xirr_disc"], 4)
+                                     if r0.get("full_xirr_disc") is not None
+                                     else None),
+                            "realized": (round(r0["full_realized_disc"], 2)
+                                         if r0.get("full_realized_disc")
+                                         is not None else None),
+                            "alive": alive}}
+
+    return _safe(run, {"status": "down", "detail": "pg unreachable"})
+
+
 def register_dca_plan_route(app):
     @app.get("/api/funds/dca/plan")
     def funds_dca_plan(code: str, method: str = "dd_ladder",
@@ -231,5 +305,27 @@ def register_dca_plan_route(app):
             config.DATABASE_URL, code, method=_parse_method(method),
             tp=_parse_tp(tp.strip().lower()), base=base, buy_day=buy_day,
             start=start)
+
+    @app.post("/api/funds/dca/backtest-fund")
+    def post_fund_backtest(body: dict):
+        """单基金回测立即运行（三十六轮）：body {code, method, tp}——
+        只跑这只基金（全史窗口、三费率口径）并精确 (code, method, tp)
+        就地替换落库，排行/对比/弹窗随之刷新；日更运行中 409。"""
+        body = body or {}
+        code = str(body.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            raise HTTPException(status_code=400, detail="code 须为 6 位数字")
+        method_val = _parse_method(body.get("method"))
+        if method_val != str(body.get("method") or "").strip().lower():
+            raise HTTPException(status_code=400,
+                                detail="method 须为 " + "/".join(DCA_METHODS))
+        tp_raw = str(body.get("tp") or "")
+        tp_val = _parse_tp(tp_raw)
+        if abs(tp_val - (float(tp_raw) if tp_raw else -1)) > 1e-9:
+            raise HTTPException(status_code=400,
+                                detail="tp 须为 " +
+                                       "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+        return run_fund_backtest(config.DATABASE_URL, code,
+                                 method=method_val, tp=tp_val)
 
     return app

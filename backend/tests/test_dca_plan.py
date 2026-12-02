@@ -257,3 +257,110 @@ class TestBuildPlanStatus:
 def app_routes(app):
     for r in app.routes:
         yield r
+
+
+# ===== 三十六轮：单基金回测按钮（store 合并 + 端点校验/降级） =====
+
+class _MergeConn:
+    """merge_tp_fund_tp 的最小连接桩：记录 execute/executemany 序列。"""
+
+    def __init__(self):
+        self.executed = []
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+
+    def executemany(self, sql, seq):
+        self.executed.append((sql, seq))
+
+
+class TestMergeTpFundTp:
+    def test_scoped_delete_and_gap_recalc(self):
+        """merge_tp_fund_tp：DELETE 精确到 (code, method, tp)——同基金其他
+        方法/止盈线的行不受误删；轮次同域替换；间隔列按 code 先清后重算。"""
+        from app import dca_store
+        from app.dca_backtest import run_backtest_tp
+        g = np.zeros(240)
+        g[120] = 0.25   # 触发 20% 止盈 → 轮次行非空（三费率口径各一份）
+        nav = _nav_frame(g)
+        basic = pd.DataFrame(
+            {"name": ["测试沪深300指数增强A"], "fund_type": ["指数型-股票"],
+             "delisted": [False]},
+            index=pd.Index(["000311"], name="code"))
+        rows, rounds_rows = run_backtest_tp(nav, basic, {},
+                                            thresholds=(0.2,),
+                                            method="dd_ladder")
+        for r in rows:
+            r["alive"] = True
+        conn = _MergeConn()
+        n = dca_store.merge_tp_fund_tp(conn, rows, rounds_rows, "000311",
+                                       "dd_ladder", 0.2)
+        assert n == 1
+        sqls = [s for s, _ in conn.executed]
+        del_sql = next(s for s in sqls
+                       if s.startswith("DELETE FROM fund_dca_tp_result"))
+        assert "code = %s" in del_sql and "method = %s" in del_sql \
+            and "tp = %s" in del_sql
+        assert any(s.startswith("DELETE FROM fund_dca_tp_rounds")
+                   for s in sqls)
+        assert any("gap_avg_days = NULL" in s for s in sqls)
+        assert any("FROM (SELECT code, tp, method" in s for s in sqls)
+        # 结果行/轮次以 executemany 落位
+        assert any("INSERT INTO fund_dca_tp_result" in s
+                   for s, _ in conn.executed)
+        assert any("INSERT INTO fund_dca_tp_rounds" in s
+                   for s, _ in conn.executed)
+
+
+class TestBacktestFundRoute:
+    def test_route_down_on_dead_dsn(self):
+        """死 DSN → 200 down（降级契约同族）。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.config as cfg
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        prev = cfg.DATABASE_URL
+        cfg.DATABASE_URL = DEAD_DSN
+        try:
+            client = TestClient(app)
+            resp = client.post("/api/funds/dca/backtest-fund",
+                               json={"code": "000311", "method": "dd_ladder",
+                                     "tp": 0.2})
+            assert resp.status_code == 200
+            assert resp.json()["status"] == "down"
+        finally:
+            cfg.DATABASE_URL = prev
+
+    def test_route_validations(self):
+        """400 校验：code 非 6 位数字 / method 白名单外 / tp 白名单外。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        client = TestClient(app)
+        for body in ({"code": "abc", "method": "dd_ladder", "tp": 0.2},
+                     {"code": "000311", "method": "nope", "tp": 0.2},
+                     {"code": "000311", "method": "dd_ladder", "tp": 0.22}):
+            resp = client.post("/api/funds/dca/backtest-fund", json=body)
+            assert resp.status_code == 400, (body, resp.status_code)
+
+    def test_route_registered_in_main(self):
+        from app.main import create_app
+        from fastapi.testclient import TestClient
+        client = TestClient(create_app())
+        paths = {r.path for r in client.app.routes}
+        assert "/api/funds/dca/backtest-fund" in paths

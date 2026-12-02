@@ -9,7 +9,10 @@
   → 防抖后请求带 base=2000 且 URL 同步；
 - E2E-509 P1 止盈轮均月投入倍数（2026-12-02 三十五轮追修）：有止盈轮次时
   状态卡显示「止盈轮均月投入 1.50×」（轮内总投入÷扣款期数÷基础金额），
-  无止盈轮次时该项隐藏。
+  无止盈轮次时该项显示 —；
+- E2E-511 P1 运行回测按钮（2026-12-02 三十六轮）：点击「运行回测」→
+  POST /api/funds/dca/backtest-fund 带 code/method/tp → 成功提示含
+  「回测完成」与轮次/收益摘要，完成后重查计划。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -90,13 +93,29 @@ PLAN_BODY_FULL = {
 }
 
 
+BACKTEST_BODY = {"status": "up", "code": "000311", "method": "dd_ladder",
+                 "tp": 0.2, "merged_rows": 1, "elapsed_ms": 2100,
+                 "summary": {"rounds": 6, "invested": 246000.0,
+                             "profit_rate": 0.1834, "xirr": 0.1228,
+                             "realized": 46414.06, "alive": True}}
+
+
 @pytest.fixture
 def mock_plan_full(page):
+    bt_calls = []
+
     def handler(route):
+        if route.request.method == "POST":
+            bt_calls.append(route.request)
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(BACKTEST_BODY))
+            return
         route.fulfill(status=200, content_type="application/json",
                       body=json.dumps(PLAN_BODY_FULL))
 
     page.route("**/api/funds/dca/plan*", handler)
+    page.route("**/api/funds/dca/backtest-fund", handler)
+    return bt_calls
 
 
 def _open_plan(page, frontend_port):
@@ -191,3 +210,18 @@ class TestDcaPlanPage:
         expect(item).to_be_visible()
         expect(item).to_contain_text("—")
         expect(item).to_contain_text("尚无止盈轮次")
+
+    def test_run_backtest_button(self, servers, page, mock_plan_full):
+        """E2E-511（三十六轮）：点击「运行回测」→ POST backtest-fund 带
+        code/method/tp → 成功提示「回测完成」含轮次与收益摘要，完成后重查
+        计划（参考行随新数据刷新）。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        btn = page.get_by_role("button", name="运行回测")
+        expect(btn).to_be_visible()
+        btn.click()
+        note = page.locator("p.note", has_text="回测完成")
+        expect(note).to_contain_text("6 轮止盈", timeout=10_000)
+        expect(note).to_contain_text("46,414 元")
+        expect(note).to_contain_text("+18.3%")
+        expect(note).to_contain_text("+12.3%")

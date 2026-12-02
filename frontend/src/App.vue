@@ -1537,6 +1537,40 @@ async function loadDcaPlan() {
     dcaPlan.value = { status: 'down', detail: apiErrMsg(e), body: null }
   }
 }
+// 运行回测（三十六轮）：单基金 × 计划方式 × 计划止盈线立即回测落库
+const dcaPlanBtRunning = ref(false)
+const dcaPlanBtNote = ref('')
+const dcaPlanBtOk = ref(false)
+async function runDcaPlanBacktest() {
+  if (dcaPlanBtRunning.value) return
+  dcaPlanBtRunning.value = true
+  dcaPlanBtNote.value = ''
+  try {
+    const r = await fetch('/api/funds/dca/backtest-fund', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: dcaPlanCode.value,
+                             method: dcaPlanMethod.value,
+                             tp: dcaPlanTp.value }),
+    })
+    const body = await apiJson(r)
+    if (body.status !== 'up') {
+      dcaPlanBtOk.value = false
+      dcaPlanBtNote.value = `回测失败：${body.detail || `HTTP ${r.status}`}`
+      return
+    }
+    const s = body.summary || {}
+    dcaPlanBtOk.value = true
+    dcaPlanBtNote.value = `回测完成（${(body.elapsed_ms / 1000).toFixed(1)}s）· ` +
+      `${s.rounds ?? 0} 轮止盈 · 已落袋 ${s.realized != null ? fmt(Math.round(s.realized)) + ' 元' : '—'} · ` +
+      `总收益率 ${s.profit_rate != null ? pct1(s.profit_rate) : '—'} · 年化 ${s.xirr != null ? pct1(s.xirr) : '—'}——排行/对比/参考已刷新`
+    loadDcaPlan()   // 参考行/状态随新数据刷新
+  } catch (e) {
+    dcaPlanBtOk.value = false
+    dcaPlanBtNote.value = apiErrMsg(e)
+  } finally {
+    dcaPlanBtRunning.value = false
+  }
+}
 // 每期买入的所属轮次（第 N 次止盈前 = 第 N 轮）
 const dcaPlanBuys = computed(() => {
   const body = dcaPlan.value.body
@@ -4672,8 +4706,15 @@ watch(
                     inputId="dca-plan-base" aria-label="每期基础金额" />
                   <span class="age-suffix">元</span>
                 </span>
+                <button class="src-seg-btn" :disabled="dcaPlanBtRunning"
+                  :title="`立即重跑 ${dcaPlanCode} 的 ${dcaModeLabelOf(dcaPlanMethod)} · 止盈 ${pct0(dcaPlanTp)} 全史回测并落库（秒级），排行/对比/参考随之刷新`"
+                  @click="runDcaPlanBacktest">
+                  {{ dcaPlanBtRunning ? '回测运行中…' : '运行回测' }}
+                </button>
               </div>
             </div>
+            <p class="note" v-if="dcaPlanBtNote" style="margin: 8px 0 0"
+              :style="dcaPlanBtOk ? 'color: #0e8345' : 'color: #da1e28'">{{ dcaPlanBtNote }}</p>
 
             <div class="card" v-if="dcaPlan.status === 'loading'"
               style="padding: 28px 16px; text-align: center">
