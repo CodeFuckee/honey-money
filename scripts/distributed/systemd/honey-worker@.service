@@ -12,10 +12,12 @@ Type=simple
 WorkingDirectory=%h/codes/honey-money-worker/backend
 EnvironmentFile=%h/codes/honey-money-worker/worker.env
 ExecStart=%h/codes/honey-money-worker/.venv/bin/python -m app.distributed_worker --dsn ${HONEY_WORKER_DSN} --name ${HONEY_WORKER_NAME}
-Restart=on-failure
+Restart=always
 RestartSec=10
-# SIGTERM → worker 在当前块算完后退出（认领边界优雅停机）；持有块超时由
-# 协调者过期重派兜底，无需 KillMode 特殊处理
+# SIGTERM → worker 在当前块算完后退出（认领边界优雅停机，exit 0）——
+# 必须 Restart=always：on-failure 会让「干净退出」的实例永不复活
+# （2026-12-02 灰度实测：restart 后实例全部停摆）。持有块超时由协调者
+# 过期重派兜底，无需 KillMode 特殊处理
 KillSignal=SIGTERM
 TimeoutStopSec=120
 
