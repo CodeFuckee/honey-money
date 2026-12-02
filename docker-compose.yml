@@ -66,6 +66,11 @@ services:
       PROXY_POOL_URL: ${PROXY_POOL_URL:-http://host.docker.internal:5010}
       PAGES_REPO_URL: ${PAGES_REPO_URL:-}
       PAGES_WORKDIR: /srv/pages
+      # 分布式回测协调开关（2026-12-02 三十五轮）：.env 置 1 时分片任务经
+      # backtest_chunk_queue 派发（远程 worker + 本地兜底消费者同一队列）；
+      # 缺省空=关闭，行为与纯本地路径逐字节一致。失联重派参数另见引擎
+      # BACKTEST_CHUNK_STALE_SEC / BACKTEST_CHUNK_MAX_ATTEMPTS
+      BACKTEST_DISTRIBUTED: ${BACKTEST_DISTRIBUTED:-}
       # worker 走 print 到 stdout（无 uvicorn 的 stderr 通道），不设此值会
       # 4KB 块缓冲导致 docker logs 长时间空白（爬虫进程消失假象同款教训）
       PYTHONUNBUFFERED: "1"
