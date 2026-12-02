@@ -40,6 +40,8 @@ import gc
 import hashlib
 import io
 import os
+import threading
+import uuid
 from typing import NamedTuple
 
 import numpy as np
@@ -600,9 +602,18 @@ def _load_basic(conn, codes: list[str]) -> pd.DataFrame:
         conn, dtype={"code": str}).set_index("code")
 
 
-def _load_scale(conn) -> dict:
-    rows = pd.read_sql("SELECT code, scale_yi, scale_date FROM fund_scale",
-                       conn, dtype={"code": str})
+def _load_scale(conn, codes: list[str] | None = None) -> dict:
+    """基金规模表 → {code: {scale_yi, scale_date}}。codes 给定时按块过滤
+    （2026-12-02：原实现每块全表加载 27,599 行 ×~460 块重复 IO，按块
+    WHERE 后结果逐位一致——scale_map 只被本块 codes 的查值引用）。"""
+    where = ""
+    params: tuple | None = None
+    if codes:
+        where = " WHERE code = ANY(%(arr)s)"
+        params = {"arr": "{" + ",".join(codes) + "}"}
+    rows = pd.read_sql("SELECT code, scale_yi, scale_date FROM fund_scale"
+                       + where,
+                       conn, params=params, dtype={"code": str})
     # PG DATE 列返回 datetime.date（非 Timestamp），统一转 ISO 字符串
     return {r["code"]: {"scale_yi": r["scale_yi"],
                         "scale_date": (str(r["scale_date"])[:10]
@@ -789,6 +800,32 @@ def run_full_backtest_tp_method(dsn: str, method: str, *, log=print,
     log(f"并行重算：{len(chunks)} 块 × ≤{_chunk_size()} 只 / {workers} worker")
     args = [(dsn, tuple(c), min_span_days, cutoff_iso, None,
              str(end_ts) if end_ts else None, (method,)) for c in chunks]
+    if _distributed_enabled() and len(args) > 1:
+        # 分布式派发（2026-12-02）：行写暂存不回传内存，stats["run_key"]
+        # 告知调度器走 merge_*_stg 暂存合并分支；window_end 取自暂存行集
+        # max(full_end)（与本地路径「结果行集派生」同源同值，alive 重盖仍由
+        # 调度器既有 refresh_alive_method 完成）。
+        from . import dca_distributed
+        run_key = f"method-{method}-{uuid.uuid4().hex[:8]}"
+        if progress:
+            progress(0, len(codes))
+        _run_chunk_tasks_distributed(run_key, args, workers,
+                                     total_funds=len(codes),
+                                     progress=progress, log=log)
+        with psycopg.connect(dsn, connect_timeout=10) as conn:
+            stg = dca_distributed.stg_stats(conn, run_key, method)
+            conn.commit()
+        stats = {"method": method, "fund_count": len(codes),
+                 "tp_round_count": stg["rounds"],
+                 "thresholds": [float(t) for t in TP_THRESHOLDS],
+                 "window_end": stg["window_end"],
+                 "engine": engine_version(min_span_days),
+                 "workers": workers, "chunks": len(chunks),
+                 "distributed": True, "run_key": run_key}
+        log(f"单策略重算完成（分布式）：{method} / {stats['fund_count']:,} 只 / "
+            f"轮次 {stats['tp_round_count']:,} 行 / {workers} 本地兜底 + 远程 "
+            f"worker × {len(chunks)} 块，窗口截至 {stg['window_end']}")
+        return [], [], stats
     # 基金级进度（2026-11-25 十轮，与脏检测版同通道）
     on_done = None
     if progress:
@@ -1044,21 +1081,216 @@ def _run_chunk_tasks(args_list: list[tuple], workers: int,
         return results
 
 
+# ===== 分布式派发（2026-12-02）：分片派发缝的队列分支 =====
+# BACKTEST_DISTRIBUTED=1 时分片任务经 backtest_chunk_queue 派发：本地进程池
+# 子进程转为队列兜底消费者，各设备分布式 worker（app/distributed_worker.py）
+# 认领同一队列分摊计算；结果行写 UNLOGGED 暂存表由调用方 merge_*_stg 服务
+# 端合并。队列/暂存/门控/重派的存储语义见 app/dca_distributed.py 模块文档。
+# 开关关闭时本节代码不参与任何路径（既有本地行为逐字节保持）。
+
+_DISTRIBUTED_POLL_SECONDS = 3.0    # 协调者监督轮询间隔
+_HEARTBEAT_SECONDS = 30.0          # 消费者心跳间隔（< stale_seconds 一档）
+
+
+def _distributed_enabled() -> bool:
+    """分布式派发开关（env 直读——本模块不可模块级导入 dca_distributed，
+    它反向导入本模块；与 dca_distributed.distributed_enabled 同判据）。"""
+    return os.environ.get("BACKTEST_DISTRIBUTED", "") == "1"
+
+
+def run_chunk_and_store(dsn: str, chunk: dict, worker_id: str) -> None:
+    """消费单块：纯计算核心 + 暂存写入 + 标完成（本地消费者与远程
+    distributed_worker 共用此入口，行为逐位一致）。chunk 为认领返回 dict。"""
+    from . import dca_distributed
+    tp_rows, tp_rounds, timing_rows, risk_rows = _backtest_chunk_core(
+        dsn, list(chunk["codes"]), chunk["min_span_days"], chunk["cutoff_iso"],
+        chunk["computed_at_iso"], chunk["end_ts_iso"],
+        tuple(chunk["methods"]))
+    with psycopg.connect(dsn, connect_timeout=10) as conn:
+        dca_distributed.store_chunk_and_done(
+            conn, chunk["run_key"], chunk["id"], worker_id,
+            tp_rows, tp_rounds, timing_rows, risk_rows)
+
+
+def _local_queue_consumer(dsn: str, engine: str,
+                          poll_seconds: float = 2.0) -> int:
+    """本地兜底消费者（spawn 池子进程内常驻循环）：领块→算→写暂存→标完成，
+    直到本引擎的队列彻底清空（queued=0 且 running=0）——远程 worker 全下线
+    时由本地独立跑完整个 run（兜底＝本地路径行为）。返回完成块数。
+
+    心跳：计算阻塞数十分钟，后台线程每 30s 续 claimed_at（短连接自提交），
+    失败静默（失联兜底＝协调者过期重派）。块计算异常落 failed 状态转下一
+    块（终败与否由协调者按 attempts 上限判定，与本地路径「异常抛回中止」
+    不同——分布式下坏块不应拖死整场，终败统一由监督循环裁决）。"""
+    import threading
+    import time as _time
+    from . import dca_distributed
+    worker_id = f"local:{os.getpid()}"
+    done_count = 0
+    while True:
+        with psycopg.connect(dsn, connect_timeout=10) as conn:
+            chunk = dca_distributed.claim_chunk(conn, worker_id, engine)
+            if chunk is None:
+                summary = dca_distributed.queue_summary(conn, engine=engine)
+                if (summary.get("queued", (0, 0))[0] == 0
+                        and summary.get("running", (0, 0))[0] == 0):
+                    return done_count      # 本 run 队列清空，退出让池收尾
+        stop_hb = threading.Event()
+
+        def _heartbeat() -> None:
+            while not stop_hb.wait(_HEARTBEAT_SECONDS):
+                try:
+                    with psycopg.connect(dsn,
+                                         connect_timeout=10) as hb_conn:
+                        dca_distributed.heartbeat_chunk(hb_conn, chunk["id"],
+                                                        worker_id)
+                except Exception:          # noqa: BLE001 —— 心跳失败不中断
+                    pass                   # 计算（过期重派兜底）
+
+        hb_thread = threading.Thread(target=_heartbeat, daemon=True)
+        hb_thread.start()
+        try:
+            run_chunk_and_store(dsn, chunk, worker_id)
+            done_count += 1
+        except dca_distributed.ChunkLostError as exc:
+            print(f"[consumer {worker_id}] {exc}", flush=True)
+        except Exception as exc:           # noqa: BLE001 —— 块失败落状态
+            print(f"[consumer {worker_id}] chunk {chunk['seq']} 失败: "
+                  f"{type(exc).__name__}: {str(exc)[:200]}", flush=True)
+            try:
+                with psycopg.connect(dsn, connect_timeout=10) as fail_conn:
+                    dca_distributed.mark_chunk_failed(
+                        fail_conn, chunk["id"], worker_id,
+                        f"{type(exc).__name__}: {exc}")
+            except Exception:              # noqa: BLE001 —— 落状态失败不吞
+                pass                       # 原始失败（过期重派会再裁决）
+        finally:
+            stop_hb.set()
+        _time.sleep(0)                     # 让出 GIL（心跳线程收尾）
+
+
+def _run_chunk_tasks_distributed(run_key: str, args_list: list[tuple],
+                                 workers: int, *, total_funds: int,
+                                 progress=None, log=print) -> dict:
+    """分片派发缝·分布式分支：入队 → 本地消费者兜底 + 远程 worker 分摊 →
+    监督循环（过期重派 / 基金级进度 / 终败裁决）。全部块完成后返回
+    {"chunks": n}——行在暂存表，调用方经 dca_distributed.stg_stats 取数并
+    merge_*_stg 合并。任何块终败（重派超限）→ 取消余块并抛 RuntimeError
+    （调用方记 aborted、不合并，次晚重算——同本地路径失败语义）。"""
+    import concurrent.futures
+    import multiprocessing
+    import time as _time
+    from . import dca_distributed
+
+    dsn = args_list[0][0]
+    engine = engine_version(int(args_list[0][2]))
+    queue_rows = dca_distributed.rows_from_args(run_key, args_list, engine)
+    with psycopg.connect(dsn, connect_timeout=10) as conn:
+        dca_distributed.begin_run(conn, run_key)
+        dca_distributed.enqueue_chunks(conn, run_key, queue_rows)
+        conn.commit()
+    total_chunks = len(args_list)
+    log(f"[分布式] {run_key}: 入队 {total_chunks} 块 × {total_funds:,} 只 / "
+        f"engine={engine} / 本地兜底消费者 {workers}")
+    futures = []
+    pool = None
+    consumer_thread = None
+    if workers <= 1:
+        # workers≤1 免池开销：消费者放后台线程（并发语义与池路一致——
+        # 监督循环必须同时活着做过期重派，串行内联会让失联块无人重派）；
+        # 离线单测亦走此路（spawn 子进程不继承 monkeypatch）
+        fut = concurrent.futures.Future()
+
+        def _run_inline() -> None:
+            try:
+                fut.set_result(_local_queue_consumer(dsn, engine))
+            except BaseException as exc:       # noqa: BLE001 —— 原样转 result
+                fut.set_exception(exc)
+
+        consumer_thread = threading.Thread(target=_run_inline, daemon=True)
+        consumer_thread.start()
+        futures.append(fut)
+    else:
+        ctx = multiprocessing.get_context("spawn")
+        pool = concurrent.futures.ProcessPoolExecutor(
+            max_workers=workers, mp_context=ctx)
+        futures = [pool.submit(_local_queue_consumer, dsn, engine)
+                   for _ in range(workers)]
+    try:
+        reported = -1
+        while True:
+            _time.sleep(_DISTRIBUTED_POLL_SECONDS)
+            with psycopg.connect(dsn, connect_timeout=10) as conn:
+                re = dca_distributed.requeue_stale(conn, run_key)
+                conn.commit()
+                summary = dca_distributed.queue_summary(conn, run_key=run_key)
+                conn.commit()
+            done = summary.get("done", (0, 0))
+            queued = summary.get("queued", (0, 0))[0]
+            running = summary.get("running", (0, 0))[0]
+            failed = summary.get("failed", (0, 0))[0]
+            if re["requeued"] or re["failed"]:
+                log(f"[分布式] {run_key}: 过期重派 {re['requeued']} 块 / "
+                    f"终败 {re['failed']} 块")
+            if progress and done[1] != reported:
+                progress(done[1], total_funds)   # 基金级进度（同本地通道）
+                reported = done[1]
+            if failed:
+                with psycopg.connect(dsn, connect_timeout=10) as conn:
+                    dca_distributed.cancel_run(conn, run_key)
+                    conn.commit()
+                raise RuntimeError(
+                    f"分布式分块终败 {failed} 块（重派超限），本方法不合并："
+                    f"run_key={run_key}")
+            if done[0] >= total_chunks:
+                break
+            if queued == 0 and running == 0 and done[0] < total_chunks:
+                # 防御：不该发生（canceled 只出自终败/停机分支）——出现即
+                # 中止而不是挂死监督循环
+                with psycopg.connect(dsn, connect_timeout=10) as conn:
+                    dca_distributed.cancel_run(conn, run_key)
+                    conn.commit()
+                raise RuntimeError(
+                    f"队列 done({done[0]})<total({total_chunks}) 但无 "
+                    f"queued/running 块，疑似外部干预：run_key={run_key}")
+        done_local = 0
+        for fut in futures:                # 消费者在队列清空后自行退出
+            done_local += fut.result()     # 异常原样抛回（同本地池语义）
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)       # 消费者见队列清空自退出（含异常路径）
+    log(f"[分布式] {run_key}: 全部 {total_chunks} 块完成（本地消费者 "
+        f"{done_local} 块 / 远程 worker {total_chunks - done_local} 块）")
+    return {"chunks": total_chunks, "done_local": done_local}
+
+
 def _backtest_chunk_worker(dsn: str, codes, min_span_days: int,
                            cutoff_iso: str | None, computed_at_iso: str | None,
                            end_ts_iso: str | None,
                            methods: tuple = DCA_METHODS) -> tuple[
         list[dict], list[tuple], list[dict], list[tuple],
         list[tuple], list[tuple]]:
-    """并行分片 worker（模块级函数可被 spawn pickle，教训②）。自加载本块
-    basic/scale/nav → methods（缺省全部定投方式；单策略全量运行传单方法
-    元组）× 8 阈值全算（end_ts 必须用父进程下发的全局值——缺省会取本块
-    nav 的最大净值日，各块窗口右端漂移）→ 时机/风险行（按 cutoff 门控
-    alive）。返回 (tp_rows, tp_rounds, timing_rows, risk_rows)；
-    alive 交由父进程统一重盖（2026-11-26 二十二轮：旧口径行派生随旧表退役删除）。"""
+    """并行分片 worker（模块级函数可被 spawn pickle，教训②）——本地进程池
+    路径入口，委托 _backtest_chunk_core（2026-12-02 拆分：核心与分布式
+    消费者 run_chunk_and_store 共用，行为逐位一致）。"""
+    return _backtest_chunk_core(dsn, codes, min_span_days, cutoff_iso,
+                                computed_at_iso, end_ts_iso, methods)
+
+
+def _backtest_chunk_core(dsn: str, codes, min_span_days: int,
+                         cutoff_iso: str | None, computed_at_iso: str | None,
+                         end_ts_iso: str | None,
+                         methods: tuple = DCA_METHODS) -> tuple[
+        list[dict], list[tuple], list[dict], list[tuple]]:
+    """纯计算核心：自加载本块 basic/scale/nav → methods（缺省全部定投方式；
+    单策略全量运行传单方法元组）× 8 阈值全算（end_ts 必须用父进程下发的
+    全局值——缺省会取本块 nav 的最大净值日，各块窗口右端漂移）→ 时机/风险
+    行（按 cutoff 门控 alive）。返回 (tp_rows, tp_rounds, timing_rows,
+    risk_rows)；alive 交由父进程统一重盖（2026-11-26 二十二轮：旧口径行
+    派生随旧表退役删除）。"""
     with psycopg.connect(dsn, connect_timeout=10) as conn:
         basic = _load_basic(conn, list(codes))
-        scale_map = _load_scale(conn)
+        scale_map = _load_scale(conn, list(codes))
         nav = _load_nav(conn, list(codes))
     end_ts = pd.Timestamp(end_ts_iso) if end_ts_iso else None
     thresholds = TP_THRESHOLDS
@@ -1190,6 +1422,28 @@ def run_full_backtest_tp_dirty(dsn: str, *, log=print,
     log(f"并行重算：{len(chunks)} 块 × ≤{_chunk_size()} 只 / {workers} worker")
     args = [(dsn, tuple(c), min_span_days, cutoff_iso, computed_at,
              str(end_ts) if end_ts else None) for c in chunks]
+    if _distributed_enabled() and len(args) > 1:
+        # 分布式派发（2026-12-02）：脏路径块携带全部方式（每基金净值整夜
+        # 只加载一次），行写暂存，调度器走 merge_*_stg 合并分支。
+        from . import dca_distributed
+        run_key = f"dirty-{uuid.uuid4().hex[:8]}"
+        if progress:
+            progress(0, len(codes_dirty))
+        _run_chunk_tasks_distributed(run_key, args, workers,
+                                     total_funds=len(codes_dirty),
+                                     progress=progress, log=log)
+        with psycopg.connect(dsn, connect_timeout=10) as conn:
+            stg = dca_distributed.stg_stats(conn, run_key)
+            conn.commit()
+        stats.update({"fund_count": total, "tp_round_count": stg["rounds"],
+                      "timing_count": stg["timing"], "risk_count": stg["risk"],
+                      "workers": workers, "chunks": len(chunks),
+                      "distributed": True, "run_key": run_key})
+        log(f"重算完成（分布式）：{len(dirty):,} 只 / {workers} 本地兜底 + "
+            f"远程 worker × {len(chunks)} 块 / 多阈值轮次 {stg['rounds']:,} 行 / "
+            f"时机行 {stg['timing']:,} / 风险行 {stg['risk']:,}，"
+            f"窗口截至 {all_end}")
+        return ([], [], [], [], stats, cur_fps)
     # 基金级进度（2026-11-25 十轮）：先报 (0, 重算总数)，每块完成累加；
     # on_done 闭包仅在本进程内使用（外层池只 pickle worker fn+args），分母
     # =本次需要回测的基金数

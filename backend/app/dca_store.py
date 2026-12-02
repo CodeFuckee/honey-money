@@ -354,12 +354,23 @@ def backfill_risk_scores(conn) -> None:
         cur.execute(_RISK_SCORE_BACKFILL)
 
 
+# 轮次表 method 前导索引（2026-12-02）：merge_tp_rounds_method 的
+# DELETE WHERE method 与 _APPLY_GAP_TP_METHOD 的 method 域 GROUP BY 原先
+# 全表扫 9.4M 行（×8 方法/夜，台账已注明的索引缺陷），method 前导后走
+# 索引扫描。只挂 ensure_*（建表入口），import_* 老路径同样受益。
+_ROUNDS_METHOD_INDEX_DDL = """
+CREATE INDEX IF NOT EXISTS idx_fund_dca_tp_rounds_method
+  ON fund_dca_tp_rounds (method, code, tp);
+"""
+
+
 def ensure_tp_schema(conn) -> None:
     """多阈值新表 + 波动指标表幂等建表（调度器日更首跑前调用）。"""
     with conn.cursor() as cur:
         cur.execute(TP_DDL)
         cur.execute(RISK_DDL)
         cur.execute(_RISK_MIGRATE)
+        cur.execute(_ROUNDS_METHOD_INDEX_DDL)
         cur.execute(_RISK_SCORE_BACKFILL)
 
 
@@ -368,6 +379,7 @@ def ensure_tp_tables(conn) -> None:
     风险表建表与横截面分位回填归日更所有，局部运行不触碰）。"""
     with conn.cursor() as cur:
         cur.execute(TP_DDL)
+        cur.execute(_ROUNDS_METHOD_INDEX_DDL)
 
 
 def ensure_risk_schema(conn) -> None:

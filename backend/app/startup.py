@@ -13,6 +13,7 @@ worker 可能正在跑，重启 backend 不得误标它的活运行行（这正�
 """
 
 from . import backtest_full
+from . import dca_distributed
 from . import dca_store
 from . import index_store
 from . import settings_store
@@ -39,6 +40,9 @@ def run_schema_inits(connect, task_store=None, dsn: str | None = None,
         #  单一数据源，启动清单不再建表；生产旧表由运维 DROP）
         ("多阈值回测表", dca_store.ensure_tp_schema),
         ("回测指纹表", dca_store.ensure_fp_schema),
+        # 分片队列 + UNLOGGED 暂存表（2026-12-02 分布式回测派发；教训 2/3：
+        # 新表必须进启动清单，不能只挂在任务路径）
+        ("回测分片队列与暂存表", dca_distributed.ensure_schema),
         ("基金波动表", dca_store.ensure_risk_schema),
         ("熊市断缴表", dca_store.ensure_bear_pause_schema),
         ("指数表", index_store.ensure_schema),

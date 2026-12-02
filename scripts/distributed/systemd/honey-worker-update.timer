@@ -1,0 +1,10 @@
+# 每晚 21:30 触发更新（基金日更 21:00 之后、夜更回测 23:00 之前）
+[Unit]
+Description=honey-money worker nightly update timer
+
+[Timer]
+OnCalendar=*-*-* 21:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

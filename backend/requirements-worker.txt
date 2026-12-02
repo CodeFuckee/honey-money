@@ -1,0 +1,9 @@
+# 分布式回测 worker 最小依赖（2026-12-02）：基金定投引擎（app/dca_backtest.py
+# 及其依赖 dca_store/settings_store/risk_metrics）不碰 vectorbt/numba/plotly
+# 栈——远程设备（含 Windows）装这份即可消费 backtest_chunk_queue。
+# 版本约束与 backend/requirements.txt 对齐（pandas 2.x 元数据坑同源）。
+psycopg[binary]>=3.1
+pandas>=2.2,<3
+numpy
+scipy
+tzdata

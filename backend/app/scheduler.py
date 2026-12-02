@@ -152,7 +152,7 @@ async def _run_backtest_job(dsn: str, task: dict, progress,
     import functools
     import multiprocessing
 
-    from . import dca_backtest, dca_store, settings_store, task_runtime
+    from . import dca_backtest, dca_distributed, dca_store, settings_store, task_runtime
     from .crawler.store import Store
     from .dca_api import TP_COMPARE_EQUITY_TYPES   # 对比池白名单（API 层常量）
 
@@ -306,19 +306,38 @@ async def _run_backtest_job(dsn: str, task: dict, progress,
                     # ——中断后已合并方法次晚不再重算）
                     with psycopg.connect(dsn) as conn:
                         dca_store.ensure_tp_tables(conn)
-                        dca_store.merge_tp_rows_method(conn, tp_rows, method)
-                        dca_store.merge_tp_rounds_method(conn, tp_rounds,
-                                                         method)
+                        if stats_m.get("distributed"):
+                            # 分布式分支（2026-12-02）：行在暂存表，服务端
+                            # INSERT SELECT 合并——单事务原子/中断不盖戳与
+                            # 本地分支逐语义一致，仅数据来源不同
+                            rk = stats_m["run_key"]
+                            dca_distributed.merge_tp_rows_method_stg(
+                                conn, rk, method)
+                            dca_distributed.merge_tp_rounds_method_stg(
+                                conn, rk, method)
+                        else:
+                            dca_store.merge_tp_rows_method(conn, tp_rows,
+                                                           method)
+                            dca_store.merge_tp_rounds_method(conn, tp_rounds,
+                                                             method)
                         dca_store.refresh_alive_method(conn, cutoff_iso,
                                                        method)
-                        side = stats_m.get("side")
-                        if with_side and side is not None:
-                            # 时机/风险与 amount 戳同事务绑定（新鲜度一致，
-                            # 中断不留半套）
-                            dca_store.merge_timing(conn, side["timing_rows"],
-                                                   computed_at=window_end)
-                            dca_store.merge_risk(conn, side["risk_rows"],
-                                                 all_codes)
+                        if with_side and stats_m.get("distributed"):
+                            # 时机/风险同样走暂存（仅 amount 班次产出）
+                            dca_distributed.merge_timing_stg(
+                                conn, stats_m["run_key"],
+                                computed_at=window_end)
+                            dca_distributed.merge_risk_stg(
+                                conn, stats_m["run_key"])
+                        else:
+                            side = stats_m.get("side")
+                            if with_side and side is not None:
+                                # 时机/风险与 amount 戳同事务绑定（新鲜度一致，
+                                # 中断不留半套）
+                                dca_store.merge_timing(conn, side["timing_rows"],
+                                                       computed_at=window_end)
+                                dca_store.merge_risk(conn, side["risk_rows"],
+                                                     all_codes)
                         dca_store.mark_method_fresh(conn, method, engine_str,
                                                     window_end)
                         conn.commit()
@@ -397,18 +416,35 @@ async def _run_backtest_job(dsn: str, task: dict, progress,
                 cutoff = (dt.date.fromisoformat(str(stats["window_end"])[:10])
                           - dt.timedelta(days=dca_backtest._ALIVE_WINDOW_DAYS)) \
                     if stats.get("window_end") else None
+                dist_bt = bool(stats.get("distributed"))
                 with psycopg.connect(dsn) as conn:
                     dca_store.ensure_tp_schema(conn)     # 多阈值新表 + 波动指标表幂等建表
                     dca_store.ensure_fp_schema(conn)     # 输入指纹表幂等建表
-                    dca_store.merge_tp_rows(conn, tp_rows, dirty_codes,
-                                            fund_count=stats["fund_count"],
-                                            params=tp_params)
-                    dca_store.merge_tp_rounds(conn, tp_rounds, dirty_codes)
+                    if dist_bt:
+                        # 分布式分支（2026-12-02）：行在暂存表，服务端合并
+                        rk = stats["run_key"]
+                        dca_distributed.merge_tp_rows_stg(
+                            conn, rk, dirty_codes,
+                            fund_count=stats["fund_count"], params=tp_params)
+                        dca_distributed.merge_tp_rounds_stg(conn, rk,
+                                                            dirty_codes)
+                    else:
+                        dca_store.merge_tp_rows(conn, tp_rows, dirty_codes,
+                                                fund_count=stats["fund_count"],
+                                                params=tp_params)
+                        dca_store.merge_tp_rounds(conn, tp_rounds, dirty_codes)
                     dca_store.refresh_alive(conn, cutoff)  # 全表刷新（跳过基金也随窗口翻转）
-                    dca_store.merge_timing(conn, timing_rows,
-                                           computed_at=str(stats["window_end"])[:10]
-                                           if stats.get("window_end") else None)
-                    dca_store.merge_risk(conn, risk_rows, dirty_codes)
+                    if dist_bt:
+                        dca_distributed.merge_timing_stg(
+                            conn, rk,
+                            computed_at=str(stats["window_end"])[:10]
+                            if stats.get("window_end") else None)
+                        dca_distributed.merge_risk_stg(conn, rk)
+                    else:
+                        dca_store.merge_timing(conn, timing_rows,
+                                               computed_at=str(stats["window_end"])[:10]
+                                               if stats.get("window_end") else None)
+                        dca_store.merge_risk(conn, risk_rows, dirty_codes)
                     dca_store.replace_fingerprints(conn, fingerprints,
                                                    stats["engine"])
                     store.finish_run(conn, run_id,
@@ -481,7 +517,7 @@ async def _run_backtest_method_job(dsn: str, task: dict, progress,
     import functools
     import multiprocessing
 
-    from . import dca_backtest, dca_store, task_runtime
+    from . import dca_backtest, dca_distributed, dca_store, task_runtime
     from .crawler.store import Store
 
     method = task["mode"]
@@ -541,8 +577,14 @@ async def _run_backtest_method_job(dsn: str, task: dict, progress,
         if stats.get("window_end") else None
     with psycopg.connect(dsn) as conn:
         dca_store.ensure_tp_tables(conn)          # 多阈值三表幂等建表
-        dca_store.merge_tp_rows_method(conn, tp_rows, method)
-        dca_store.merge_tp_rounds_method(conn, tp_rounds, method)
+        if stats.get("distributed"):
+            # 分布式分支（2026-12-02）：行在暂存表，服务端 INSERT SELECT 合并
+            rk = stats["run_key"]
+            dca_distributed.merge_tp_rows_method_stg(conn, rk, method)
+            dca_distributed.merge_tp_rounds_method_stg(conn, rk, method)
+        else:
+            dca_store.merge_tp_rows_method(conn, tp_rows, method)
+            dca_store.merge_tp_rounds_method(conn, tp_rounds, method)
         dca_store.refresh_alive_method(conn, cutoff, method)
         store.finish_run(conn, run_id, total_stocks=stats["fund_count"],
                          ok_stocks=stats["fund_count"], failed_stocks=0,

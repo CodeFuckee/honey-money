@@ -231,7 +231,7 @@ class TestRunFullBacktestSettings:
         monkeypatch.setattr(settings_store, "get_min_span_days", fake_get)
         monkeypatch.setattr(mod, "_load_codes", lambda conn: ["000009"])
         monkeypatch.setattr(mod, "_load_basic", lambda conn, codes: basic)
-        monkeypatch.setattr(mod, "_load_scale", lambda conn: {})
+        monkeypatch.setattr(mod, "_load_scale", lambda conn, codes=None: {})
         monkeypatch.setattr(mod, "_load_nav", lambda conn, codes: nav)
         monkeypatch.setattr(mod.psycopg, "connect", lambda *a, **k: _Ctx())
         # dirty 编排需要输入指纹（87 天窗基金在宇宙内）+ prev 空 → 全量

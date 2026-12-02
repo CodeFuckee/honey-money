@@ -1,0 +1,23 @@
+# honey-money 分布式回测 worker systemd 用户实例（模板单元，2026-12-02）。
+# 安装：cp 到 ~/.config/systemd/user/ 后 systemctl --user daemon-reload，
+#       systemctl --user enable --now honey-worker@1.service（N 实例=1..N）。
+# 前提：bootstrap_worker.sh 已完成（venv 与 worker.env 就位）。
+
+[Unit]
+Description=honey-money distributed backtest worker %i
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/codes/honey-money-worker/backend
+EnvironmentFile=%h/codes/honey-money-worker/worker.env
+ExecStart=%h/codes/honey-money-worker/.venv/bin/python -m app.distributed_worker --dsn ${HONEY_WORKER_DSN} --name ${HONEY_WORKER_NAME}
+Restart=on-failure
+RestartSec=10
+# SIGTERM → worker 在当前块算完后退出（认领边界优雅停机）；持有块超时由
+# 协调者过期重派兜底，无需 KillMode 特殊处理
+KillSignal=SIGTERM
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target

@@ -249,7 +249,7 @@ class TestChunkWorkerMethods:
         basic, scale_map = _basic_scale()
         monkeypatch.setattr(mod, "_load_basic",
                             lambda conn, codes: basic.loc[list(codes)])
-        monkeypatch.setattr(mod, "_load_scale", lambda conn: scale_map)
+        monkeypatch.setattr(mod, "_load_scale", lambda conn, codes=None: scale_map)
         monkeypatch.setattr(
             mod, "_load_nav",
             lambda conn, codes: nav[nav["code"].isin(list(codes))]
@@ -290,7 +290,7 @@ class TestRunFullBacktestTpMethod:
                             lambda conn: ["000001", "000002"])
         monkeypatch.setattr(mod, "_load_basic",
                             lambda conn, codes: basic.loc[list(codes)])
-        monkeypatch.setattr(mod, "_load_scale", lambda conn: scale_map)
+        monkeypatch.setattr(mod, "_load_scale", lambda conn, codes=None: scale_map)
         monkeypatch.setattr(
             mod, "_load_nav",
             lambda conn, codes: nav[nav["code"].isin(list(codes))]
@@ -605,7 +605,7 @@ class TestMethodUniverseFilter:
                             lambda conn: ["000001", "000002", "000009"])
         monkeypatch.setattr(mod, "_load_basic",
                             lambda conn, codes: basic.loc[list(codes)])
-        monkeypatch.setattr(mod, "_load_scale", lambda conn: scale_map)
+        monkeypatch.setattr(mod, "_load_scale", lambda conn, codes=None: scale_map)
         monkeypatch.setattr(
             mod, "_load_nav",
             lambda conn, codes: nav[nav["code"].isin(list(codes))]
@@ -652,7 +652,7 @@ class TestMethodUniverseFilter:
                             lambda conn: ["000001", "000002"])
         monkeypatch.setattr(mod, "_load_basic",
                             lambda conn, codes: basic.loc[list(codes)])
-        monkeypatch.setattr(mod, "_load_scale", lambda conn: scale_map)
+        monkeypatch.setattr(mod, "_load_scale", lambda conn, codes=None: scale_map)
         monkeypatch.setattr(
             mod, "_load_nav",
             lambda conn, codes: nav[nav["code"].isin(list(codes))]
@@ -699,7 +699,7 @@ class TestMethodUniverseFilter:
                             lambda conn: ["000001", "000002"])
         monkeypatch.setattr(mod, "_load_basic",
                             lambda conn, codes: basic.loc[list(codes)])
-        monkeypatch.setattr(mod, "_load_scale", lambda conn: scale_map)
+        monkeypatch.setattr(mod, "_load_scale", lambda conn, codes=None: scale_map)
         monkeypatch.setattr(
             mod, "_load_nav",
             lambda conn, codes: nav[nav["code"].isin(list(codes))]
@@ -744,7 +744,7 @@ class TestMethodUniverseFilter:
                             lambda conn: ["000001", "000002"])
         monkeypatch.setattr(mod, "_load_basic",
                             lambda conn, codes: basic.loc[list(codes)])
-        monkeypatch.setattr(mod, "_load_scale", lambda conn: scale_map)
+        monkeypatch.setattr(mod, "_load_scale", lambda conn, codes=None: scale_map)
         monkeypatch.setattr(
             mod, "_load_nav",
             lambda conn, codes: nav[nav["code"].isin(list(codes))]

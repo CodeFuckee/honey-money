@@ -5,6 +5,48 @@
 
 ## [Unreleased]
 
+### Added
+- **基金定投夜更回测机遇式分布式计算（PG 即队列，2026-12-02 三十五轮）**：
+  夜更/单策略全量回测在 NAS 4C 弱机上每夜数小时 → 分片任务经 PG 队列
+  派发给局域网/ZeroTier 在线设备（笔记本/Windows 台式机/mdc/Win11），
+  合计 ~25-30 消费进程，预期 ~30-50 分钟；机遇式参与——谁在线谁分担，
+  远程全下线时 NAS 本地兜底独立跑完（行为=纯本地路径）。正确性三闸门：
+  ① **engine 等值门控**——认领 SQL 只匹配与协调者一致的引擎版本串
+  （`engine_version(min_span_days)`），代码陈旧的 worker 领不到任何块；
+  ② **暂存隔离**——结果行写 UNLOGGED 暂存表（run_key 命名空间），协调者
+  每方法单事务服务端 `DELETE 域内 + INSERT SELECT` 合并，中断夜=无合并无
+  盖戳（与本地路径中断语义逐位一致），顺带根治 11-18 台账的 1.2GB 子进程
+  pickle 回传峰值；③ **过期重派**——失联块（合盖/被杀，15 分钟无心跳）回
+  队列重派（≤3 次），超限终败中止本方法次晚重算。
+  - **新增 `backend/app/dca_distributed.py`**：队列+四暂存表 DDL（结果暂存
+    列清单由 `_TP_COLS` 动态构建防扩列漂移）、原子认领（`FOR UPDATE SKIP
+    LOCKED` + 认领即提交）、心跳/过期重派/终败取消、暂存合并（与
+    `dca_store.merge_*` 逐语义对齐的暂存数据源版）；
+  - **`dca_backtest.py`**：`_backtest_chunk_worker` 拆纯计算核心（既有测试
+    继续覆盖）+ 派发缝分布式分支 `_run_chunk_tasks_distributed`（缺省关闭
+    `BACKTEST_DISTRIBUTED≠1` 时既有行为逐字节保持）；两条路径（分阶段逐
+    方法全量 + 脏检测日更）与三处合并点（分阶段循环/脏路径/单策略 job）
+    全部接入；
+  - **`backend/app/distributed_worker.py`**：远程设备 worker 入口
+    （`python -m app.distributed_worker`，认领→计算→写暂存→标完成循环，
+    SIGTERM 块边界优雅退出，`--once/--grace` 冒烟）；**轻依赖
+    `requirements-worker.txt`**（pandas<3/numpy/scipy/psycopg，基金引擎
+    不碰 vectorbt 栈，Windows 装 venv 无障碍）；
+  - **`scripts/distributed/`**：Linux/Windows 引导脚本 + systemd 模板实例
+    + 每晚 21:30 更新定时器（夜更前拉齐代码，陈旧当晚自动缺席）+ 接入
+    README（各设备实例数建议：笔记本 10 / mdc 6 上限 / Windows 台式 3~4 /
+    Win11 2~3，生产机留余量）；
+  - **本地小优化**：`fund_dca_tp_rounds` 补 method 前导索引（每方法 DELETE
+    与 gap GROUP BY 原先全表扫 9.4M 行 ×8 方法/夜）、`_load_scale` 按块
+    过滤（原每块全表 27,599 行 ×~460 块重复 IO）；
+  - 验证：新增 32 例离线测试（队列 SQL 形状锚/引擎门控/过期重派/暂存合并
+    防漂移锚/引擎分支），全量 1030 passed；临时 PG 集成冒烟——30 只 ×450
+    日合成净值（含逼出止盈轮次的注入段），legacy 与分布式两路径经各自
+    merge 序列落库后 **逐值一致（result=240 / rounds=1179 / alive=240）**，
+    远程 `distributed_worker` 子进程走真实入口与引擎门控。灰度路径：合并
+    部署（分布式关闭=零行为变化）→ 笔记本 worker 白天手动单策略全量比对
+    → 翻开 NAS `BACKTEST_DISTRIBUTED=1` 接入夜更 → 逐台接入其余设备。
+
 ### Fixed
 - **「止盈后收益率 / 止盈后年化」改「开始定投→上次止盈日」已落袋口径并修复年化
   重复计入 bug（2026-12-01 三十二轮）**：用户核查 110030 弹窗时指出「止盈后

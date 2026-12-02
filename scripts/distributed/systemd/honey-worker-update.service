@@ -1,0 +1,12 @@
+# 夜更前代码/依赖同步（21:30 timer 触发）：git pull → 依赖差异重装 →
+# 重启全部 worker 实例。engine 版本等值门控保证：即使本机更新失败/陈旧，
+# 当晚自动缺席（领不到块），绝不产生错版本结果——本单元是「尽量参与」，
+# 不是正确性的必要条件。
+
+[Unit]
+Description=honey-money worker nightly code update
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/codes/honey-money-worker
+ExecStart=%h/codes/honey-money-worker/scripts/distributed/update_worker.sh %h/codes/honey-money-worker
