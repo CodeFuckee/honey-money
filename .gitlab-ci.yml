@@ -84,7 +84,7 @@ deploy-nas:
   stage: deploy
   image: docker:27-cli          # shell 执行器下会被忽略，无害
   tags: [linux, docker, nas, deploy]
-  timeout: 90m
+  timeout: 240m   # 同上：deploy 镜像构建与 backend-test 共享依赖层失效窗口
   variables:
     COMPOSE_PROJECT_NAME: honey-money   # 固定项目名：job 目录每次随机，不固定会残留孤儿项目
   rules:
