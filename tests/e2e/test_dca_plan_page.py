@@ -6,7 +6,10 @@
 - E2E-506 P1 深链接参数：/data/dca-plan?code=110030&tp=0.3&base=2000
   → 请求携带全部自定义参数；
 - E2E-508 P1 基础金额页头可改（2026-12-02 三十五轮追修）：输入框填 2000
-  → 防抖后请求带 base=2000 且 URL 同步。
+  → 防抖后请求带 base=2000 且 URL 同步；
+- E2E-509 P1 止盈轮均月投入倍数（2026-12-02 三十五轮追修）：有止盈轮次时
+  状态卡显示「止盈轮均月投入 1.50×」（轮内总投入÷扣款期数÷基础金额），
+  无止盈轮次时该项隐藏。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -51,6 +54,49 @@ def mock_plan(page):
 
     page.route("**/api/funds/dca/plan*", handler)
     return calls
+
+
+# 已有止盈轮次的计划体：第 1 轮 3 期（2000+1000+1500=4500 → 月均 1500
+# = 1.5× 基础）、2027-03-15 止盈；第 2 轮已投 1 期
+PLAN_BODY_FULL = {
+    "status": "up",
+    "fund": {"code": "000311", "name": "景顺长城沪深300指数增强A",
+             "fund_type": "指数型-股票"},
+    "window": {"start": "2013-10-29", "end": "2027-04-30"},
+    "plan": {"method": "dd_ladder", "tp": 0.2, "base": 1000.0,
+             "buy_day": 10, "start": "2026-12-02", "fee": "disc"},
+    "state": {"rounds": 1, "round_start": "2027-04-10", "invested": 1000.0,
+              "value": 1050.0, "profit_rate": 0.05, "tp_gap": 0.15,
+              "last_tp": "2027-03-15", "realized": 800.0,
+              "months_bought": 4},
+    "pending_buy": None,
+    "next_buy_date": "2027-05-10",
+    "buys": [
+        {"date": "2026-12-02", "nav": 2.9064, "mult": 2.0, "amount": 2000.0,
+         "shares": 687.5},
+        {"date": "2027-01-11", "nav": 2.8, "mult": 1.0, "amount": 1000.0,
+         "shares": 356.1},
+        {"date": "2027-02-10", "nav": 2.7, "mult": 1.5, "amount": 1500.0,
+         "shares": 554.5},
+        {"date": "2027-04-12", "nav": 2.6, "mult": 1.0, "amount": 1000.0,
+         "shares": 384.2},
+    ],
+    "tps": [{"date": "2027-03-15", "round_days": 103, "gap_days": 103,
+             "profit": 0.213, "nav": 3.1, "invested": 4500.0,
+             "sub_fee": 64.5, "redeem_fee": 15.8, "net_profit": 800.0}],
+    "reference": {"months": 159, "rounds": 6, "invested": 246000.0,
+                  "profit_rate": 0.1834, "xirr": 0.1228,
+                  "realized": 46414.06, "gap_avg_days": 1107.67},
+}
+
+
+@pytest.fixture
+def mock_plan_full(page):
+    def handler(route):
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps(PLAN_BODY_FULL))
+
+    page.route("**/api/funds/dca/plan*", handler)
 
 
 def _open_plan(page, frontend_port):
@@ -116,3 +162,32 @@ class TestDcaPlanPage:
         page.wait_for_timeout(900)          # 400ms 防抖 + 请求余量
         assert any("base=2000" in u for u in mock_plan), mock_plan
         expect(page).to_have_url(re.compile(r"base=2000"))
+
+    def test_round_avg_monthly_multiple(self, servers, page,
+                                        mock_plan_full):
+        """E2E-509（三十五轮追修）：有止盈轮次时状态卡显示「止盈轮均月投入
+        1.50×」（第 1 轮 4500 元/3 期 = 月均 1500 = 1.5× 基础）、月均 1,500
+        元；买入表渲染 4 期含所属轮次；止盈记录 1 行。无止盈轮次（E2E-505
+        夹具）时该项隐藏。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        item = page.locator(".dc-item", has_text="止盈轮均月投入")
+        expect(item).to_contain_text("1.50×")
+        expect(item).to_contain_text("月均 1,500 元")
+        rows = page.locator(".card", has_text="每期买入记录") \
+            .locator("tbody tr")
+        expect(rows.first).to_contain_text("2026-12-02")
+        expect(rows.first).to_contain_text("第 1 轮")
+        expect(rows.nth(3)).to_contain_text("第 2 轮")
+        expect(page.locator(".card", has_text="止盈记录")
+              ).to_contain_text("800 元")
+
+    def test_round_avg_hidden_when_no_tp(self, servers, page, mock_plan):
+        """无止盈轮次：该项常显但数值为 —（hint=尚无止盈轮次），首次止盈后
+        才出数。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        item = page.locator(".dc-item", has_text="止盈轮均月投入")
+        expect(item).to_be_visible()
+        expect(item).to_contain_text("—")
+        expect(item).to_contain_text("尚无止盈轮次")

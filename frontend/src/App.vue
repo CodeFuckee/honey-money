@@ -1548,6 +1548,28 @@ const dcaPlanBuys = computed(() => {
     multText: b.mult == null ? '—' : b.mult + '×',
   }))
 })
+// 止盈轮均月投入倍数（2026-12-02 用户需求）：已完成止盈轮次中，每轮
+// 「轮内总投入 ÷ 轮内扣款期数」的月均值，再除以基础金额——反映回撤加码
+// 在整轮持有期的平均投入强度（1.0×=整轮按基础金额、>1×=平均有加码）
+const dcaPlanRoundStats = computed(() => {
+  const body = dcaPlan.value.body
+  if (!body || body.status !== 'up') return null
+  const tps = body.tps || []
+  if (!tps.length) return null
+  const base = dcaPlanBase.value || 1000
+  const mults = []
+  for (let r = 1; r <= tps.length; r++) {
+    const rb = (body.buys || []).filter(b =>
+      tps.filter(t => t.date < b.date).length + 1 === r)
+    if (!rb.length) continue
+    const monthly = rb.reduce((s, b) => s + b.amount, 0) / rb.length
+    mults.push(monthly / base)
+  }
+  if (!mults.length) return null
+  const avgMonthly = mults.reduce((s, m) => s + m, 0) / mults.length * base
+  return { avgMult: mults.reduce((s, m) => s + m, 0) / mults.length,
+           avgMonthly, rounds: mults.length }
+})
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
 
 // ===== 519 vs 924 行情对比（数据子页：/api/market/519-924，指数日更任务供数；
@@ -4723,7 +4745,7 @@ watch(
                   <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
                 </div>
               </div>
-              <div class="dc-grid" style="grid-template-columns: repeat(3, 1fr); margin: 0 0 12px">
+              <div class="dc-grid" style="grid-template-columns: repeat(4, 1fr); margin: 0 0 12px">
                 <div class="dc-item">
                   <div class="dc-label">本轮开始日<span class="dc-hint">上次止盈后首个扣款日</span></div>
                   <div class="dc-value mono">{{ dcaPlan.body.state.round_start || '—' }}</div>
@@ -4735,6 +4757,11 @@ watch(
                 <div class="dc-item">
                   <div class="dc-label" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">已落袋收益<span class="dc-hint">计划窗口</span></div>
                   <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) >= 0 ? 'chg-up' : 'chg-down'">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
+                </div>
+                <div class="dc-item"
+                  :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额（${fmt(dcaPlanBase)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
+                  <div class="dc-label">止盈轮均月投入<span class="dc-hint">{{ dcaPlanRoundStats ? `÷ 基础 ${fmt(dcaPlanBase)} 元 · 月均 ${fmt(Math.round(dcaPlanRoundStats.avgMonthly))} 元` : '尚无止盈轮次' }}</span></div>
+                  <div class="dc-value" :style="dcaPlanRoundStats ? 'color: #0f62fe' : ''">{{ dcaPlanRoundStats ? dcaPlanRoundStats.avgMult.toFixed(2) + '×' : '—' }}</div>
                 </div>
               </div>
 
