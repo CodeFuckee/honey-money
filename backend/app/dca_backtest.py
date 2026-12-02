@@ -276,7 +276,9 @@ def _new_tp_state(tp: float) -> dict:
             "round_sub_fee": 0.0,  # 本轮累计申购费（外扣法折损）
             "rounds": 0, "realized": 0.0,
             "realized_invested": 0.0,   # 已止盈轮次累计投入现金（开始→上次止盈日）
+            "kicked": False,    # not_before 起始期首买是否已完成（计划语义）
             "flows": [], "round_events": [],
+            "buy_events": [],   # 每期买入明细（record_buys=True 才记录，计划页用）
             "round_start": None, "last_tp": None}
 
 
@@ -321,6 +323,7 @@ def _finalize_tp_state(st: dict, dates: pd.DatetimeIndex, adj: np.ndarray,
         "months": len(st["months"]),
         "rounds": st["rounds"],
         "round_events": st["round_events"],
+        "round_start": st["round_start"],
         "flows": st["flows"],
         "invested": round(invested_total, 2),
         "final_value": round(invested_total + profit, 2),
@@ -331,6 +334,7 @@ def _finalize_tp_state(st: dict, dates: pd.DatetimeIndex, adj: np.ndarray,
         # 外扣费率不同 → 累积份额不同 → 止盈触发日漂移 → 各口径轮次可以
         # 不同，结果表必须逐口径直出落库（SQL 事后派生无法精确还原）
         "realized": round(st["realized"], 2),
+        "buy_events": st["buy_events"],
         "last_tp": str(last_tp.date()) if last_tp is not None else None,
         "cur_invested": cur_invested,
         "cur_profit_rate": cur_pr,
@@ -463,7 +467,11 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
                    fee: FeeSchedule | None = None,
                    take_profits=TP_THRESHOLDS,
                    method: str = "amount",
-                   min_span_days: int | None = None) -> dict:
+                   min_span_days: int | None = None,
+                   amount: float | None = None,
+                   buy_day: int = 1,
+                   not_before=None,
+                   record_buys: bool = False) -> dict:
     """单基金单窗口单遍多阈值：同一净值序列上同时跑多档止盈。
 
     每档阈值一个独立状态机（月度买入/日频触发线/轮次事件与 simulate
@@ -471,6 +479,21 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
     与 simulate(take_profit=tp) 逐字段一致。相对跑 N 遍全量模拟，省掉的
     只是窗口 prep/月检等共享开销；状态机本体仍是 N 倍工作量（日更多阈值
     总计算量 ≈ 单阈值日更 ×N，见 run_backtest_tp docstring）。
+
+    可选参数（2026-12-02 三十五轮，个人定投计划 /api/funds/dca/plan 用；
+    全部缺省 = 夜更回测原行为逐字节不变）：
+    - amount：每期现金基数（None=AMOUNT 常量 1000；等份额法的份额标定
+      同步用该基数折算）；
+    - buy_day：每月扣款日（1=每月首个净值日原行为；10=每月首个
+      「日号 ≥10」的净值日，即 10 号扣款遇非交易日顺延到下一净值日；
+      当月没有任何 ≥buy_day 的净值日则该月跳过）；
+    - not_before：计划起始日（pd.Timestamp/date，None=不门控）——窗口仍用
+      全史（回撤档的历史峰值含计划前），只是计划起始日之前不买入；
+      **首期 = 起始日后首个净值日（不受 buy_day 约束）**，其后每期按
+      buy_day 日号扣款——「今天第 1 期 + 之后每月 10 号」语义；
+    - record_buys：True 时状态机记录每期买入明细 buy_events
+      （(日期, 复权净值, 倍数, 现金, 份额)；等份额法倍数为 None）——
+      仅计划页开启，夜更全量不记（省内存）。
 
     method 选定投方式（DCA_METHODS，止盈/清算逻辑各方式共用）：
     - amount（等额，缺省）：每期现金固定 AMOUNT，外扣法折份额；
@@ -504,9 +527,11 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
     """
     if method not in DCA_METHODS:
         raise ValueError(f"unknown dca method: {method!r}")
-    # 等份额标定：窗口首日净值折基准金额（首期恰好 1000 元；跨基金可比，
+    # 等份额标定：窗口首日净值折基准金额（首期恰好 amount 元；跨基金可比，
     # 无前视——adj[0] 即首个月度买入价）
-    unit_shares = AMOUNT / adj[0]
+    amt = float(amount) if amount is not None else AMOUNT
+    unit_shares = amt / adj[0]
+    nb = pd.Timestamp(not_before) if not_before is not None else None
     ladder = DD_LADDERS.get(method)   # 梯度加码方式的档位表（amount/share 为 None）
     pr_ladder = PROFIT_LADDERS.get(method)   # 浮盈档位表（profit_dd_ladder/pl_ladder 系）
     pl_loss = PL_LOSS_LADDERS.get(method)   # 盈亏阶梯的浮亏半边（pl_ladder 系）
@@ -520,8 +545,15 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
             peak = a
         dd = a / peak - 1.0
         for st in states:
-            if m not in st["months"]:
+            in_plan = nb is None or dates[i] >= nb
+            # not_before 起始期首买（kickoff）：计划第一期 = 起始日后首个净值日，
+            # 不受 buy_day 日号约束——「今天第 1 期 + 之后每月 10 号」语义；
+            # 无 not_before（夜更回测）时 kickoff 恒 False，行为与原版一致
+            is_kickoff = nb is not None and not st["kicked"]
+            if (in_plan and m not in st["months"]
+                    and (dates[i].day >= buy_day or is_kickoff)):
                 st["months"].add(m)
+                st["kicked"] = True
                 sh = None   # 本期是否实际买入（pl_ladder 0× 停投期无买入）
                 if method == "share":
                     cash = unit_shares * a * (1.0 if fee is None
@@ -546,7 +578,7 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
                         mult = (next((mv for th, mv in reversed(ladder)
                                       if dd <= th), 1.0) if ladder else 1.0)
                     if mult > 0:   # pl_ladder 0×（浮盈 ≥20%）：当期完全停投
-                        cash = AMOUNT * mult
+                        cash = amt * mult
                         net_amount = (cash if fee is None
                                       else cash / (1.0 + fee.sub_rate))
                         sh = net_amount / a
@@ -559,6 +591,12 @@ def simulate_multi(dates: pd.DatetimeIndex, adj: np.ndarray,
                     st["invested"] += cash
                     st["round_sub_fee"] += sub_fee
                     st["flows"].append((dates[i], -cash))
+                    if record_buys:
+                        st["buy_events"].append((
+                            str(dates[i].date()), round(float(a), 4),
+                            (round(float(mult), 2)
+                             if mult is not None else None),
+                            round(float(cash), 2), round(float(sh), 4)))
             if (st["basis_units"] > 0
                     and st["basis_units"] * a
                     >= st["invested"] * (1.0 + st["tp"])):
@@ -645,7 +683,11 @@ def simulate(dates: pd.DatetimeIndex, adj: np.ndarray,
              fee: FeeSchedule | None = None,
              take_profit: float = TAKE_PROFIT,
              method: str = "amount",
-             min_span_days: int | None = None) -> dict:
+             min_span_days: int | None = None,
+             amount: float | None = None,
+             buy_day: int = 1,
+             not_before=None,
+             record_buys: bool = False) -> dict:
     """单基金单窗口单阈值：每月首个净值日买入，日频检查止盈。
 
     fee=None 为无费口径（原行为）；给定调度时申购按外扣法折份额
@@ -655,7 +697,8 @@ def simulate(dates: pd.DatetimeIndex, adj: np.ndarray,
     一致。method 选定投方式（amount/share/dd_ladder/dd_ladder_deep/
     profit_dd_ladder，口径见
     simulate_multi 与 DCA_METHODS 注释）。实现为 simulate_multi 单档
-    委托，行为逐字段一致。
+    委托，行为逐字段一致。可选参数（amount/buy_day/not_before/
+    record_buys，2026-12-02 三十五轮）同 simulate_multi。
 
     res["flows"]：XIRR 现金流 [(日期, 金额)]。
     res["round_events"]：每轮止盈事件 (tp_date, round_days, gap_days,
@@ -668,10 +711,14 @@ def simulate(dates: pd.DatetimeIndex, adj: np.ndarray,
     上次止盈日 / 开始定投至上次止盈日已止盈轮次累计投入 / 已落袋净收益率
     （realized / realized_invested）/ 已止盈轮次 XIRR（开始至上次止盈日
     不足 min_span_days 置 None，缺省 90 天）；rounds=0 从未止盈全 None。
+    res["buy_events"]：每期买入明细（仅 record_buys=True 时填充）。
     """
     return simulate_multi(dates, adj, fee, [take_profit],
                           method=method,
-                          min_span_days=min_span_days)[take_profit]
+                          min_span_days=min_span_days,
+                          amount=amount, buy_day=buy_day,
+                          not_before=not_before, record_buys=record_buys,
+                          )[take_profit]
 
 
 def prep_window(df: pd.DataFrame, start: pd.Timestamp | None):

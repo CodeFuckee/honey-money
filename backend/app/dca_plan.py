@@ -1,0 +1,235 @@
+"""个人定投计划指导页（/api/funds/dca/plan，2026-12-02 三十五轮）。
+
+按「计划起始日 not_before + 每月 buy_day 号扣款」用引擎状态机原规则重放
+（回撤加码/盈亏阶梯等全部 DCA_METHODS 同一套分派逻辑，单一事实源）：
+
+- **窗口用基金全史**：回撤加码档的「历史最高（含当日）」峰值必须含计划
+  起始之前——用户语义是「距这只基金的历史高点回撤多少」，不是「距计划
+  开始后高点」；买入门控 not_before=计划起始日保证起始日之前不买入；
+- 费率口径 disc（A 类申购一折，三方平台实际成交口径）；
+- 本月未到扣款日/最新净值日早于 buy_day → pending_buy 预告：按最新净值
+  的回撤预估倍数与金额，**以扣款日实际回撤为准**（倍数只对回撤/浮盈亏
+  梯度方式可预估，等额/等份额恒 1×）；
+- 「当前轮进行中」状态（本轮已投/市值/浮盈/距止盈线）由 flows/buy_events
+  派生——引擎 cur_* 已是已落袋口径（三十二轮），计划页展示的是进行中轮次。
+
+降级契约同族：PG 不可达/基金无数据 → 200 status=down（不抛）。
+"""
+
+import datetime as dt
+
+import pandas as pd
+import psycopg
+
+from . import config
+from .dca_api import _parse_method, _parse_tp, _safe
+from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
+                           TP_THRESHOLDS,
+                           _load_basic, _load_nav,
+                           fee_schedules_for, prep_window, simulate)
+
+_PLAN_FEE = "disc"   # A 类申购一折：个人定投的实际成交口径
+
+
+def _mult_of(method: str, dd: float | None):
+    """回撤梯度方式的倍数预估（dd 为 None 或非梯度方式 → None）。"""
+    ladder = DD_LADDERS.get(method)
+    if ladder is None or dd is None:
+        return None
+    return next((mv for th, mv in reversed(ladder) if dd <= th), 1.0)
+
+
+def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
+               method: str, tp: float, base: float, buy_day: int,
+               start: str) -> dict:
+    """从净值帧构建定投计划状态（端点与单测共用的纯计算层）。
+
+    nav 需含 code/nav_date/unit_nav/accum_nav/pct_chg（_load_nav 输出）；
+    start 为计划起始日（ISO 串）。返回见 fetch_dca_plan docstring。
+    """
+    dates, adj = prep_window(nav, None)
+    fee = fee_schedules_for(name, fund_type)[_PLAN_FEE]
+    start_ts = pd.Timestamp(start)
+    res = simulate(dates, adj, fee, take_profit=tp, method=method,
+                   amount=base, buy_day=buy_day,
+                   not_before=start_ts, record_buys=True)
+
+    buys = [{"date": d, "nav": n, "mult": m, "amount": a, "shares": s}
+            for (d, n, m, a, s) in res["buy_events"]]
+    tps = [{"date": ev[0], "round_days": ev[1], "gap_days": ev[2],
+            "profit": ev[3], "nav": ev[4], "invested": ev[5],
+            "sub_fee": ev[6], "redeem_fee": ev[7], "net_profit": ev[8]}
+           for ev in res["round_events"]]
+
+    # —— 当前轮进行中状态（flows 派生：上次止盈之后的买入 + 期末市值）——
+    last_tp_ts = pd.Timestamp(res["last_tp"]) if res["last_tp"] else None
+    cur_invested = cur_value = cur_pr = None
+    if last_tp_ts is not None:
+        after = [(d, a) for d, a in res["flows"] if d > last_tp_ts]
+        cur_invested = round(-sum(a for _, a in after if a < 0), 2)
+        pos = [a for _, a in after if a > 0]
+        cur_value = round(pos[-1], 2) if pos else 0.0
+        if cur_invested > 0 and cur_value:
+            cur_pr = round(cur_value / cur_invested - 1.0, 4)
+    elif res["rounds"] == 0 and buys:
+        # 从未止盈：整段就是一个进行中轮次——期末现金流即当前市值
+        pos = [a for _, a in res["flows"] if a > 0]
+        negs = [-a for _, a in res["flows"] if a < 0]
+        cur_invested = round(sum(negs), 2)
+        cur_value = round(pos[-1], 2) if pos else 0.0
+        cur_pr = (round(cur_value / cur_invested - 1.0, 4)
+                  if cur_invested > 0 and cur_value else None)
+
+    # —— 本月扣款预告（最新净值日所在月尚未买入时）——
+    end_date = dates[-1]
+    last_buy_month = None
+    if buys:
+        last_buy_month = pd.Timestamp(buys[-1]["date"]).strftime("%Y-%m")
+    cur_month = end_date.strftime("%Y-%m")
+    pending = None
+    if last_buy_month != cur_month:
+        dd = float(adj[-1] / max(adj) - 1.0)   # 历史最高含当日（引擎同口径）
+        mult = _mult_of(method, dd)
+        pending = {"month": cur_month,
+                   "nav_date": str(end_date.date()),
+                   "nav": round(float(adj[-1]), 4),
+                   "drawdown": round(dd, 4),
+                   "mult": mult,
+                   "amount": (round(base * mult, 2) if mult is not None
+                              else None)}
+
+    # —— 下一个扣款日：尚无买入 = 计划首期（起始日后首个净值日）；
+    # 已有买入 = 下月 buy_day 号（本月已扣/已过则顺延）——
+    if not buys:
+        next_buy_date = start
+    else:
+        y, mth = end_date.year, end_date.month
+        next_y, next_m = (y, mth) if (end_date.day < buy_day
+                                      and last_buy_month != cur_month) \
+            else (y + (mth == 12), (mth % 12) + 1)
+        next_buy_date = f"{next_y:04d}-{next_m:02d}-{buy_day:02d}"
+
+    return {
+        "fund": {"code": nav["code"].iloc[0], "name": name,
+                 "fund_type": fund_type},
+        "window": {"start": str(dates[0].date()),
+                   "end": str(end_date.date())},
+        "plan": {"method": method, "tp": tp, "base": base,
+                 "buy_day": buy_day, "start": start, "fee": _PLAN_FEE},
+        "state": {"rounds": res["rounds"],
+                  "round_start": (str(pd.Timestamp(res["round_start"]).date())
+                                  if res.get("round_start") is not None
+                                  else None),
+                  "invested": cur_invested, "value": cur_value,
+                  "profit_rate": cur_pr,
+                  "tp_gap": (round(tp - cur_pr, 4)
+                             if cur_pr is not None else None),
+                  "last_tp": res["last_tp"],
+                  "realized": res["realized"],
+                  "months_bought": len(buys)},
+        "pending_buy": pending,
+        "next_buy_date": next_buy_date,
+        "buys": buys,
+        "tps": tps,
+    }
+
+
+def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
+                   tp: float = TAKE_PROFIT, base: float = 1000.0,
+                   buy_day: int = 10, start: str | None = None) -> dict:
+    """单基金定投计划状态（个人指导页数据源）。
+
+    参数：code 六位基金代码；method 白名单（DCA_METHODS，缺省 dd_ladder
+    回撤加码）；tp 白名单止盈线（缺省 0.20）；base 每期现金基数（100~100万，
+    缺省 1000）；buy_day 每月扣款日（1~28，缺省 10）；start 计划起始日
+    （ISO 日期串，缺省今天·东八区）。费率口径 disc（A 类一折）。
+
+    响应（status=up）：fund/window/plan/state/pending_buy/next_buy_date/
+    buys/tps + reference（该基金同方法同止盈线的全史回测快照行，来自
+    fund_dca_tp_result，缺行 null——「历史上这只基金跑同策略」的参考）。
+    降级契约同族：PG 不可达/参数外无基金数据 → 200 status=down。
+    """
+    method_val = _parse_method(method)
+    tp_val = _parse_tp(tp)
+    try:
+        base_val = float(base)
+    except (TypeError, ValueError):
+        base_val = 1000.0
+    base_val = min(max(base_val, 100.0), 1_000_000.0)
+    try:
+        buy_day_val = int(buy_day)
+    except (TypeError, ValueError):
+        buy_day_val = 10
+    buy_day_val = min(max(buy_day_val, 1), 28)
+    if not start:
+        start = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    try:
+        start_val = str(dt.date.fromisoformat(str(start)))
+    except (TypeError, ValueError):
+        start_val = str(dt.datetime.now(dt.timezone(
+            dt.timedelta(hours=8))).date())
+    code_val = str(code or "").strip()
+
+    def run():
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            basic = _load_basic(conn, [code_val])
+            if code_val not in basic.index:
+                return {"status": "down",
+                        "detail": f"未找到基金 {code_val or '（空）'}"}
+            nav = _load_nav(conn, [code_val])
+        if len(nav) < 2:
+            return {"status": "down",
+                    "detail": f"基金 {code_val} 净值数据不足"}
+        row = basic.loc[code_val]
+        out = build_plan(nav, row["name"], row["fund_type"],
+                         method=method_val, tp=tp_val, base=base_val,
+                         buy_day=buy_day_val, start=start_val)
+        out["status"] = "up"
+        out["reference"] = None
+        return out
+
+    out = _safe(run, {"status": "down", "detail": "pg unreachable"})
+    if out.get("status") != "up":
+        return out
+    # 参考行单独查（缺表/缺行不影响计划主状态；独立连接防 aborted 传染）
+    try:
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT full_months, full_rounds, full_invested, "
+                    "full_profit_rate_disc, full_xirr_disc, "
+                    "full_realized_disc, gap_avg_days_disc "
+                    "FROM fund_dca_tp_result "
+                    "WHERE code=%s AND method=%s AND tp=%s",
+                    (code_val, method_val, tp_val))
+                ref = cur.fetchone()
+        if ref:
+            out["reference"] = {
+                "months": ref[0], "rounds": ref[1], "invested": ref[2],
+                "profit_rate": (round(ref[3], 4) if ref[3] is not None
+                                else None),
+                "xirr": (round(ref[4], 4) if ref[4] is not None else None),
+                "realized": (round(ref[5], 2) if ref[5] is not None
+                             else None),
+                "gap_avg_days": ref[6]}
+    except Exception:
+        out["reference"] = None   # 参考行缺失不影响计划主状态
+    return out
+
+
+def register_dca_plan_route(app):
+    @app.get("/api/funds/dca/plan")
+    def funds_dca_plan(code: str, method: str = "dd_ladder",
+                       tp: str = "0.2", base: float = 1000.0,
+                       buy_day: int = 10, start: str = ""):
+        """个人定投计划指导（三十五轮）：按计划起始日 + 每月 buy_day 号
+        扣款用引擎原规则重放（窗口全史、回撤峰值含计划前；费率口径
+        disc=A 类申购一折）。响应含当前轮状态、本月扣款预告（按最新净值
+        回撤预估，以扣款日实际为准）、每期买入明细、止盈轮次、与该基金
+        全史同策略回测参考。降级契约同族（始终 200）。"""
+        return fetch_dca_plan(
+            config.DATABASE_URL, code, method=_parse_method(method),
+            tp=_parse_tp(tp.strip().lower()), base=base, buy_day=buy_day,
+            start=start)
+
+    return app

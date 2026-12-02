@@ -108,6 +108,12 @@ backend/            Python 后端（FastAPI）
                       排行两端点行内附时机列 dd_current/days_since_peak/dip_band
                       （LEFT JOIN fund_dip_timing）并支持五维度区间筛选参数
                       （age/gap/xirr/dd/pr 边界，语义同 timing 端点）+
+                      /api/funds/dca/plan（个人定投计划：code/method/tp/
+                      base/day/start 参数化，按引擎原规则重放「起始日 +
+                      每月 N 号」计划——回撤峰值含计划前全史、首期=起始日
+                      （kickoff）、费率口径 disc=A 类一折；响应当前轮
+                      进行中状态/本月扣款预告/买入明细/止盈轮次/同策略
+                      全史回测参考；2026-12-02 三十五轮）+
                       「截止上次止盈日（已落袋）」十二字段 full_last_tp(+_disc/_nom)/
                       full_cur_invested(+_disc/_nom)/full_cur_profit_rate(+_disc/_nom)/
                       full_cur_xirr(+_disc/_nom)（全史窗口，2026-12-01 三十二轮改

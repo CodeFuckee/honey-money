@@ -27,6 +27,7 @@ from .backtest_full_api import register_full_backtest_routes
 from .browse import fetch_fund_list, fetch_fund_navs, fetch_stock_bars, fetch_stock_basic, fetch_stock_list
 from .crawl_stats import fetch_crawl_stats
 from .dca_api import register_fund_dca_routes
+from .dca_plan import register_dca_plan_route
 from .infra import check_postgres, check_proxy_pool
 from .market_compare import register_market_routes
 from .market_crises import register_crises_routes
@@ -209,6 +210,7 @@ def create_app(*, scheduler: TaskScheduler | None = None,
     register_backtest_routes(app)
     register_full_backtest_routes(app)
     register_fund_dca_routes(app)
+    register_dca_plan_route(app)
     register_market_routes(app)
     register_crises_routes(app)
     register_settings_routes(app, connect=connect)
