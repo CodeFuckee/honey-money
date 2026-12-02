@@ -20,7 +20,13 @@ if [[ "$OLD_HEAD" != "$NEW_HEAD" ]]; then
   # pip 全量幂等（已满足即秒级跳过），不做增量判定
   .venv/bin/pip install -q -i "$PIP_MIRROR" \
     -r backend/requirements-worker.txt
-  systemctl --user restart 'honey-worker@*.service' 2>/dev/null || true
+  # 逐实例重启：restart 通配符在本机 systemd 上不展开模板实例（静默无效，
+  # 2026-12-02 灰度实测）——从单元目录枚举实例名逐个 restart
+  for u in "$HOME/.config/systemd/user/honey-worker@"*.service; do
+    [[ -e "$u" ]] || continue
+    inst=$(basename "$u")
+    systemctl --user restart "$inst" 2>/dev/null || true
+  done
   echo "[update] 依赖已同步，worker 实例已重启"
 else
   echo "[update] 无新提交，实例不动（不打断在算的块）"
