@@ -1516,6 +1516,14 @@ const dcaPlanTp = ref(0.20)                // 止盈线 20%
 const dcaPlanBase = ref(1000)              // 每期基础金额（元）
 const dcaPlanDay = ref(10)                 // 每月扣款日
 const dcaPlanStart = ref('2026-12-02')     // 计划起始日（今天第 1 期）
+// 基础金额改动防抖 400ms 重查（与定投页年限/规模输入同款交互；清空不触发，
+// InputNumber 合法值 100~100万由 :min/:max 与后端钳制双保险）
+let _dcaPlanBaseTimer = null
+watch(dcaPlanBase, (v) => {
+  if (v == null) return
+  clearTimeout(_dcaPlanBaseTimer)
+  _dcaPlanBaseTimer = setTimeout(() => loadDcaPlan(), 400)
+})
 async function loadDcaPlan() {
   if (STATIC_MODE) return
   dcaPlan.value = { status: 'loading', body: null }
@@ -4632,7 +4640,16 @@ watch(
             <div class="toolbar">
               <div>
                 <h2 class="h1">我的定投计划<span class="dc-hint" style="margin-left: 8px">{{ dcaModeLabelOf(dcaPlanMethod) }} · 每月 {{ dcaPlanDay }} 号 · {{ dcaPlanStart }} 起投</span></h2>
-                <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础 {{ fmt(dcaPlanBase) }} 元 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 参数可用 URL 调整（code / method / tp / base / day / start）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
+                <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 基础金额可在页头直接修改（自动同步 URL），其余参数可用 URL 调整（code / method / tp / day / start）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
+              </div>
+              <div class="toolbar-right">
+                <span class="age-wrap" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">
+                  <span class="age-suffix">每期基础金额</span>
+                  <InputNumber v-model="dcaPlanBase" :min="100" :max="1000000"
+                    :useGrouping="false" size="small" inputClass="age-input"
+                    inputId="dca-plan-base" aria-label="每期基础金额" />
+                  <span class="age-suffix">元</span>
+                </span>
               </div>
             </div>
 

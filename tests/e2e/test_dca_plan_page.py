@@ -4,7 +4,9 @@
 - E2E-505 P0 页面渲染：侧栏「定投计划」→ 行动卡（下期扣款日/预估金额/倍数/
   当前回撤）、当前轮状态卡、口径副标题；
 - E2E-506 P1 深链接参数：/data/dca-plan?code=110030&tp=0.3&base=2000
-  → 请求携带全部自定义参数。
+  → 请求携带全部自定义参数；
+- E2E-508 P1 基础金额页头可改（2026-12-02 三十五轮追修）：输入框填 2000
+  → 防抖后请求带 base=2000 且 URL 同步。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -101,3 +103,16 @@ class TestDcaPlanPage:
         assert qs["base"] == ["2000"]
         assert qs["day"] == ["15"]
         assert qs["start"] == ["2026-11-15"]
+
+    def test_base_amount_input_on_page(self, servers, page, mock_plan):
+        """E2E-508（三十五轮追修）：页头「每期基础金额」输入框填 2000 →
+        防抖后请求带 base=2000，URL 同步 base=2000。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        assert any("base=1000" in u for u in mock_plan), mock_plan
+        box = page.get_by_role("spinbutton", name="每期基础金额")
+        box.fill("2000")
+        box.press("Enter")                  # PrimeVue InputNumber 回车提交
+        page.wait_for_timeout(900)          # 400ms 防抖 + 请求余量
+        assert any("base=2000" in u for u in mock_plan), mock_plan
+        expect(page).to_have_url(re.compile(r"base=2000"))
