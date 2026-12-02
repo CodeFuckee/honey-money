@@ -693,6 +693,34 @@ class TestConsumerAndDispatcher:
         n = mod._local_queue_consumer(DEAD_DSN, "vT", poll_seconds=0.01)
         assert n == 1 and calls["stored"] == 1
 
+    def test_local_consumer_waits_while_remote_running(self, monkeypatch):
+        """穿透路径回归锚（2026-12-02 五轮金丝雀终点线炸场根因）：认领为空
+        但仍有 running 块（远端在算）→ 等待重试而非拿 chunk=None 穿透进
+        计算；远端完成后继续领块到队列清空。"""
+        from app import dca_backtest as mod
+        import app.dca_distributed as dist
+        state = {"claims": 0}
+        chunks = [_chunk(chunk_id=1, code="000001"), _chunk(chunk_id=2, code="000002")]
+
+        def fake_claim(conn, worker_id, engine):
+            state["claims"] += 1
+            if state["claims"] in (1, 3):
+                return chunks[0] if state["claims"] == 1 else chunks[1]
+            return None                      # 第 2 次：空但 remote running
+        monkeypatch.setattr(dist, "claim_chunk", fake_claim)
+        summaries = iter([
+            {"done": (0, 0), "running": (1, 250)},   # 第 2 次认领空→等待
+            {"done": (1, 250), "running": (0, 0)},   # 第 4 次认领空→退出
+        ])
+        monkeypatch.setattr(dist, "queue_summary",
+                            lambda conn, run_key=None, engine=None:
+                            next(summaries))
+        monkeypatch.setattr(mod, "run_chunk_and_store",
+                            lambda dsn, ch, wid: None)
+        _patch_connect(monkeypatch, mod, FakeConn())
+        n = mod._local_queue_consumer(DEAD_DSN, "vT", poll_seconds=0.01)
+        assert n == 2                        # 等待后继续领到第 2 块
+
     def test_local_consumer_silent_on_chunk_lost(self, monkeypatch):
         """ChunkLostError（块被重派他手）：静默转下一块，不计失败不崩。"""
         from app import dca_backtest as mod

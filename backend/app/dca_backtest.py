@@ -1186,6 +1186,13 @@ def _local_queue_consumer(dsn: str, engine: str,
                 if (summary.get("queued", (0, 0))[0] == 0
                         and summary.get("running", (0, 0))[0] == 0):
                     return done_count      # 本 run 队列清空，退出让池收尾
+                # 队列非空但本消费者没领到（剩余块正被远端 worker 计算中）：
+                # 等待重派/远端完成后再领——**必须 continue，穿透下去会拿
+                # chunk=None 进计算（2026-12-02 五轮金丝雀终点线炸场根因：
+                # 58/58 全算完却在合并前被此 TypeError 废弃整场）**
+                _time.sleep(poll_seconds)
+                continue
+        hb_chunk_id = chunk["id"]          # 心跳闭包捕获定值（防 chunk 重绑定竞态）
         stop_hb = threading.Event()
 
         def _heartbeat() -> None:
@@ -1193,7 +1200,7 @@ def _local_queue_consumer(dsn: str, engine: str,
                 try:
                     with psycopg.connect(dsn,
                                          connect_timeout=10) as hb_conn:
-                        dca_distributed.heartbeat_chunk(hb_conn, chunk["id"],
+                        dca_distributed.heartbeat_chunk(hb_conn, hb_chunk_id,
                                                         worker_id)
                 except Exception:          # noqa: BLE001 —— 心跳失败不中断
                     pass                   # 计算（过期重派兜底）
