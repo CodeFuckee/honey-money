@@ -4,6 +4,6 @@
 # 版本约束与 backend/requirements.txt 对齐（pandas 2.x 元数据坑同源）。
 psycopg[binary]>=3.1
 pandas>=2.2,<3
-numpy
+numpy==2.5.5           # 与 NAS 镜像钉同一版本：跨设备 1-ULP 一致
 scipy
 tzdata

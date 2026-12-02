@@ -7,6 +7,8 @@ akshare>=1.18        # 新浪源日线（stock_zh_a_daily，kjs 全史接口）
 tzdata               # 调度时区 Asia/Shanghai（slim 镜像无系统 tzdata 时兜底）
 pandas>=2.2,<3       # vectorbt 1.1.1 元数据谎称需 pandas>=3.0.3，实测 pandas 3 下
                      # from_signals 触发 numba object 数组崩溃、2.3.x 全链路正常（216 测试）
+numpy==2.5.5         # 钉版：跨设备/跨镜像浮点字节稳定（2026-12-02 分布式灰度实测
+                     # 2.5.4 vs 2.5.5 同基金 xirr 末位 1-ULP 漂移；展示层圆整不受影响）
 # —— vectorbt 1.1.1 运行时依赖（pandas 除外，见下 --no-deps 说明）——
 plotly==7.1.0        # 新版 plotly 移除 scattermapbox 模板属性，import vectorbt 直接崩
 numba==0.68.0
