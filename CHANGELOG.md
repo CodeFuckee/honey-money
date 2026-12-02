@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+### Fixed
+- **分布式派发鲁棒性两处（2026-12-02 四轮金丝雀灰度实测暴露）**：生产灰度
+  canary（任务 10 pl_ladder_stop）跑出两个真实缺陷并当场修复——
+  ① **消费者侧块失败改为 attempts 重派而非一票否决**：mdc worker 经
+  ZeroTier 拉块遇单次 `ConnectionTimeout`，监督器原实现「任一 failed 即
+  cancel 全场 + RuntimeError」把整场 58 块全废弃（canceled 53 块实证）；
+  改为 `mark_chunk_failed` 按 attempts 分流——未超 `BACKTEST_CHUNK_MAX_
+  ATTEMPTS` 上限回队列重派（error 标注 requeued after failure），超限才
+  终败中止（与过期重派的 attempts 语义对齐）；
+  ② **监督轮询瞬态容错窗口**：网络抖动期间 supervisor 自身的 PG 轮询
+  异常会直接崩掉整场并留下僵尸运行行（run 202 死亡模式），新增
+  `BACKTEST_POLL_TOLERANCE`（缺省 150 次 × 3s ≈ 7.5 分钟）连续失败容忍
+  窗口，窗口内 log 降级重试、心跳同时段失败由过期重派接手，恢复后自动
+  续跑；超窗才放弃。
+  新增 5 例测试（失败重派/终败分流/易主不误记/轮询瞬断容忍/超窗放弃），
+  全量 1049 passed（6ac6d458）。
+
 ### Added
 - **个人定投计划指导页「/data/dca-plan」（2026-12-02 三十五轮）**：用户需求
   「开始使用回撤加码策略定投景顺长城沪深300指数增强A（000311），今天是第
