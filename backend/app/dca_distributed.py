@@ -356,15 +356,22 @@ def store_chunk_and_done(conn, run_key: str, chunk_id: int, worker_id: str,
     return True
 
 
-def mark_chunk_failed(conn, chunk_id: int, worker_id: str, error: str) -> bool:
-    """块失败落状态（短事务自提交）。命中 0 行＝块已易主，返回 False——
-    失败归属新认领者，本 worker 不计数。"""
+def mark_chunk_failed(conn, chunk_id: int, worker_id: str, attempts: int,
+                      error: str) -> bool:
+    """块失败落状态（短事务自提交）：attempts < 上限 → 回队列重派（瞬态
+    故障——ZeroTier 网络抖动/单块脏数据不该拖死整场，2026-12-02 四轮金丝雀
+    实证 mdc 单连接超时即全场取消的教训）；≥上限 → 终败（协调者据此中止
+    本方法）。命中 0 行＝块已易主，返回 False——失败归属新认领者，本
+    worker 不计数。"""
+    requeue = attempts < max_attempts()
     with conn.cursor() as cur:
         cur.execute(
-            "UPDATE backtest_chunk_queue SET status = 'failed', "
-            "error = %s, updated_at = now() "
+            "UPDATE backtest_chunk_queue SET status = %s, claimed_by = NULL,"
+            " claimed_at = NULL, error = %s, updated_at = now() "
             "WHERE id = %s AND claimed_by = %s AND status = 'running'",
-            (error[:500], chunk_id, worker_id))
+            ('queued' if requeue else 'failed',
+             ('requeued after failure: ' if requeue else '') + error[:400],
+             chunk_id, worker_id))
         ok = cur.rowcount == 1
     conn.commit()
     return ok

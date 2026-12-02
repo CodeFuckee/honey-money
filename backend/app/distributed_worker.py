@@ -136,7 +136,7 @@ def main() -> None:
             try:
                 with psycopg.connect(args.dsn, connect_timeout=10) as fc:
                     dca_distributed.mark_chunk_failed(
-                        fc, chunk["id"], worker_id,
+                        fc, chunk["id"], worker_id, chunk["attempts"],
                         f"{type(exc).__name__}: {exc}")
             except Exception:                  # noqa: BLE001
                 pass

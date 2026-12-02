@@ -282,6 +282,97 @@ class TestQueueSqlShapes:
                           None, "e")]
 
 
+class TestMarkChunkFailed:
+    def test_failure_requeues_below_attempt_cap(self, monkeypatch):
+        """瞬态失败（attempts<上限）→ 回队列重派而非终败——2026-12-02 四轮
+        金丝雀教训：mdc 单次连接超时即全场取消过于严苛。"""
+        from app import dca_distributed as dist
+        monkeypatch.setenv("BACKTEST_CHUNK_MAX_ATTEMPTS", "3")
+        conn = FakeConn(lambda q, p: {"rowcount": 1})
+        assert dist.mark_chunk_failed(conn, 7, "w", attempts=1,
+                                      error="ConnectionTimeout: x") is True
+        sql, params = conn.executed[0]
+        assert "status = %s" in sql and "claimed_by = NULL" in sql
+        assert params[0] == "queued"
+        assert params[1].startswith("requeued after failure: ")
+
+    def test_failure_terminal_at_attempt_cap(self, monkeypatch):
+        """attempts≥上限 → 终败 failed（协调者据此中止本方法）。"""
+        from app import dca_distributed as dist
+        monkeypatch.setenv("BACKTEST_CHUNK_MAX_ATTEMPTS", "3")
+        conn = FakeConn(lambda q, p: {"rowcount": 1})
+        assert dist.mark_chunk_failed(conn, 7, "w", attempts=3,
+                                      error="boom") is True
+        sql, params = conn.executed[0]
+        assert "status = %s" in sql
+        assert params[0] == "failed"
+
+    def test_failure_lost_chunk_returns_false(self):
+        """块已易主（重派他手/取消）→ 命中 0 行返回 False，不误记失败。"""
+        from app import dca_distributed as dist
+        conn = FakeConn(lambda q, p: {"rowcount": 0})
+        assert dist.mark_chunk_failed(conn, 7, "w", attempts=1,
+                                      error="x") is False
+
+
+class TestSupervisorPollTolerance:
+    def test_poll_transient_error_tolerated(self, monkeypatch):
+        """监督轮询瞬态 PG 异常在容忍窗口内不中止整场（run 202 死亡模式
+        修复锚）：首拍抛 OperationalError → 次拍恢复 → 正常完成。"""
+        from app import dca_backtest as mod
+        import app.dca_distributed as dist
+        import psycopg
+        monkeypatch.setattr(dist, "begin_run", lambda c, rk: None)
+        monkeypatch.setattr(dist, "enqueue_chunks",
+                            lambda c, rk, rows: len(rows))
+        monkeypatch.setattr(dist, "requeue_stale",
+                            lambda c, rk: {"requeued": 0, "failed": 0})
+        monkeypatch.setattr(dist, "cancel_run", lambda c, rk: 0)
+        calls = {"n": 0}
+
+        def flaky_summary(conn_, run_key=None, engine=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise psycopg.OperationalError("connection timeout expired")
+            return {"done": (2, 2), "queued": (0, 0), "running": (0, 0)}
+
+        monkeypatch.setattr(dist, "queue_summary", flaky_summary)
+        monkeypatch.setattr(mod, "_DISTRIBUTED_POLL_SECONDS", 0.01)
+        monkeypatch.setattr(mod, "_local_queue_consumer",
+                            lambda dsn, engine, poll_seconds=2.0: 1)
+        _patch_connect(monkeypatch, mod, FakeConn())
+        args = [(DEAD_DSN, ("a",), 90, None, None, "e", ("amount",)),
+                (DEAD_DSN, ("b",), 90, None, None, "e", ("amount",))]
+        out = mod._run_chunk_tasks_distributed(
+            "rk-tol", args, 1, total_funds=2, log=lambda *a, **k: None)
+        assert out["chunks"] == 2        # 瞬断后整场完成而非废弃
+
+    def test_poll_exhausted_tolerance_aborts(self, monkeypatch):
+        """连续失败超过容忍窗口 → 放弃重试抛出（不无限挂死）。"""
+        from app import dca_backtest as mod
+        import app.dca_distributed as dist
+        import psycopg
+        monkeypatch.setattr(dist, "begin_run", lambda c, rk: None)
+        monkeypatch.setattr(dist, "enqueue_chunks",
+                            lambda c, rk, rows: len(rows))
+        monkeypatch.setattr(dist, "requeue_stale",
+                            lambda c, rk: {"requeued": 0, "failed": 0})
+        monkeypatch.setattr(dist, "cancel_run", lambda c, rk: 0)
+        monkeypatch.setattr(dist, "queue_summary",
+                            lambda conn_, run_key=None, engine=None:
+                            (_ for _ in ()).throw(
+                                psycopg.OperationalError("down")))
+        monkeypatch.setattr(mod, "_DISTRIBUTED_POLL_SECONDS", 0.01)
+        monkeypatch.setattr(mod, "_POLL_TOLERANCE", 2)
+        monkeypatch.setattr(mod, "_local_queue_consumer",
+                            lambda dsn, engine, poll_seconds=2.0: 0)
+        _patch_connect(monkeypatch, mod, FakeConn())
+        args = [(DEAD_DSN, ("a",), 90, None, None, "e", ("amount",))]
+        with pytest.raises(psycopg.OperationalError):
+            mod._run_chunk_tasks_distributed(
+                "rk-x", args, 1, total_funds=1, log=lambda *a, **k: None)
+
+
 class TestStoreChunkShapes:
     def test_store_chunk_and_done_single_transaction(self):
         """写暂存 + 标完成同事务；标完成命中 0 行抛 ChunkLostError 且随

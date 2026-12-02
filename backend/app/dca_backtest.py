@@ -1137,6 +1137,10 @@ def _run_chunk_tasks(args_list: list[tuple], workers: int,
 
 _DISTRIBUTED_POLL_SECONDS = 3.0    # 协调者监督轮询间隔
 _HEARTBEAT_SECONDS = 30.0          # 消费者心跳间隔（< stale_seconds 一档）
+_POLL_TOLERANCE = int(os.environ.get(
+    "BACKTEST_POLL_TOLERANCE", "150") or 150)   # 监督轮询连续失败容忍次数
+# （150 × 3s ≈ 7.5 分钟：跨越网络抖动窗口；心跳失败导致失联块由过期重派
+#  接手，恢复后消费者重新认领，整场不因瞬断废弃）
 
 
 def _distributed_enabled() -> bool:
@@ -1207,7 +1211,7 @@ def _local_queue_consumer(dsn: str, engine: str,
             try:
                 with psycopg.connect(dsn, connect_timeout=10) as fail_conn:
                     dca_distributed.mark_chunk_failed(
-                        fail_conn, chunk["id"], worker_id,
+                        fail_conn, chunk["id"], worker_id, chunk["attempts"],
                         f"{type(exc).__name__}: {exc}")
             except Exception:              # noqa: BLE001 —— 落状态失败不吞
                 pass                       # 原始失败（过期重派会再裁决）
@@ -1265,13 +1269,29 @@ def _run_chunk_tasks_distributed(run_key: str, args_list: list[tuple],
                    for _ in range(workers)]
     try:
         reported = -1
+        poll_fails = 0                    # 监督轮询连续失败计数（瞬态容错）
         while True:
             _time.sleep(_DISTRIBUTED_POLL_SECONDS)
-            with psycopg.connect(dsn, connect_timeout=10) as conn:
-                re = dca_distributed.requeue_stale(conn, run_key)
-                conn.commit()
-                summary = dca_distributed.queue_summary(conn, run_key=run_key)
-                conn.commit()
+            try:
+                with psycopg.connect(dsn, connect_timeout=10) as conn:
+                    re = dca_distributed.requeue_stale(conn, run_key)
+                    conn.commit()
+                    summary = dca_distributed.queue_summary(
+                        conn, run_key=run_key)
+                    conn.commit()
+            except psycopg.Error as exc:
+                # 监督轮询瞬态容错（2026-12-02 四轮金丝雀教训：ZeroTier
+                # 网络抖动期间 supervisor 自己崩掉 = 整场废弃 + 僵尸运行行；
+                # 心跳同时段也在失败 → 恢复后过期重派自动接手，容忍窗口
+                # BACKTEST_POLL_TOLERANCE 次连续失败，缺省 ~7.5 分钟）
+                poll_fails += 1
+                if poll_fails > _POLL_TOLERANCE:
+                    raise
+                log(f"[分布式] {run_key}: 监督轮询第 {poll_fails} 次失败"
+                    f"（容忍窗口内重试）: {type(exc).__name__}: "
+                    f"{str(exc)[:120]}")
+                continue
+            poll_fails = 0
             done = summary.get("done", (0, 0))
             queued = summary.get("queued", (0, 0))[0]
             running = summary.get("running", (0, 0))[0]
