@@ -4439,9 +4439,44 @@ watch(
                       </tbody>
                     </table>
                   </div>
+                  <!-- 止盈收益率/年化矩阵（四十四轮）：与总收益额矩阵同构同数据源，
+                       格=中位止盈收益率(主)/平均止盈收益率(副)/止盈收益年化中位(第三行) -->
+                  <div style="margin-top: 16px">
+                    <h3 style="font-size: 14px; margin: 0 0 6px">策略 × 止盈点：止盈收益率与年化对比<span class="dc-hint" style="margin-left: 6px">每格上=中位止盈收益率 / 中=平均止盈收益率 / 下=止盈收益年化中位（XIRR，悬停看平均年化与样本）· 点击策略名/止盈点/格子切换页面口径 · <span style="color: #c9313d">红框=全表最优</span> / <span style="color: #2a9d5c">绿框=最差</span>（实线=中位止盈收益率维度、虚线=平均止盈收益率维度）<span v-if="dcaTpMatrixLoading"> · 重算中…</span></span></h3>
+                    <div style="overflow-x: auto">
+                      <table class="dca-matrix tp-matrix tp-matrix-rate" style="width: 100%; min-width: 1040px">
+                        <thead><tr>
+                          <th style="text-align: left">策略 \ 止盈点</th>
+                          <th v-for="t in dcaTpMatrix.thresholds" :key="t"
+                              :class="{ 'tp-mx-active': dcaTp === t }"
+                              style="cursor: pointer; text-align: right"
+                              title="点击切换排行/统计到该止盈点"
+                              @click="onDcaTpChange(t)">{{ dcaTpLabel(t) }}<span v-if="t === 0.20" class="dc-hint"> 默认</span></th>
+                        </tr></thead>
+                        <tbody>
+                          <tr v-for="row in dcaTpMatrix.rows" :key="row.method">
+                            <th class="tp-mx-mode" :class="{ 'tp-mx-active': dcaMode === row.method }"
+                                style="cursor: pointer; text-align: left; white-space: nowrap"
+                                title="点击切换排行/统计到该定投方式"
+                                @click="onDcaMatrixCell(row.method, dcaTp)">{{ dcaModeLabelOf(row.method) }}</th>
+                            <td v-for="c in row.cells" :key="c.tp"
+                                :class="{ 'tp-mx-active': dcaMode === row.method && dcaTp === c.tp,
+                                          ...dcaMatrixCellClass(row.method, c.tp) }"
+                                style="cursor: pointer; text-align: right"
+                                :title="`止盈收益年化 中位 ${pctp(c.median_xirr)} / 平均 ${pctp(c.mean_xirr)} · 样本 ${c.count ?? '—'} 只 · 点击切换到 ${dcaModeLabelOf(row.method)} + 止盈 ${dcaTpLabel(c.tp)}`"
+                                @click="onDcaMatrixCell(row.method, c.tp)">
+                              <div class="tp-mx-med">{{ pctp(c.median_profit_rate) }}</div>
+                              <div class="tp-mx-mean">平均 {{ pctp(c.mean_profit_rate) }}</div>
+                              <div class="tp-mx-xirr">年化 {{ pctp(c.median_xirr) }}</div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
                 </div>
                 <p v-else-if="dcaTpMatrix && dcaTpMatrix.status === 'down'" class="note" style="margin: 10px 0 0">策略×止盈点矩阵不可用：{{ dcaTpMatrix.detail || '数据库连接失败' }}</p>
-                <p class="note" style="margin: 10px 0 0">口径：权益类+商品池（权益 8 类白名单 + QDII-商品/商品；债基·FOF·货币·偏债·REITs 不在内——债基货基波动小到连 5% 都难触发，进平均会稀释阈值间差异）· 近 10 年窗口为主口径，「全史」自基金成立起 · 「曾止盈」= 窗口内触发过至少一轮止盈的基金占比 · 平均间隔按费用口径轮次聚合 · 总收益率 = 全史窗口期末总市值/总投入-1（含已止盈落袋轮次）、总收益额 = 总收益率 × 总投入（每月 1000 元口径，加码方式投入随档位变化；率与额同费用口径，随顶部切换）· 已落袋收益 = 截止最近止盈点已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏、从未止盈记 0 元（随费用口径，逐口径独立回测）· 点击表格行或折线圆点，排行表格切换到该止盈点；散点/分箱跟随顶部定投方式与止盈点开关 · 本区块为历史回测统计，不构成任何操作建议</p>
+                <p class="note" style="margin: 10px 0 0">口径：权益类+商品池（权益 8 类白名单 + QDII-商品/商品；债基·FOF·货币·偏债·REITs 不在内——债基货基波动小到连 5% 都难触发，进平均会稀释阈值间差异）· 近 10 年窗口为主口径，「全史」自基金成立起 · 「曾止盈」= 窗口内触发过至少一轮止盈的基金占比 · 平均间隔按费用口径轮次聚合 · 总收益率 = 全史窗口期末总市值/总投入-1（含已止盈落袋轮次）、总收益额 = 总收益率 × 总投入（每月 1000 元口径，加码方式投入随档位变化；率与额同费用口径，随顶部切换）· 已落袋收益 = 截止最近止盈点已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏、从未止盈记 0 元（随费用口径，逐口径独立回测）· 止盈收益率表中的「止盈收益年化」= 已止盈轮次的资金加权年化 XIRR 中位（从未止盈为空不进统计）· 点击表格行或折线圆点，排行表格切换到该止盈点；散点/分箱跟随顶部定投方式与止盈点开关 · 本区块为历史回测统计，不构成任何操作建议</p>
               </template>
               <div v-else class="browse-empty">多阈值对比数据尚未生成（日更回测首次写入后可用）</div>
             </div>
@@ -7373,6 +7408,7 @@ body {
 .tp-matrix .tp-mx-mean { font-size: 11px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
 /* 已落袋第三行（2026-11-28）：比平均行更弱一级，落袋是次要参考口径 */
 .tp-matrix .tp-mx-realized { font-size: 10px; color: var(--fg-3, var(--fg-2)); opacity: .85; font-variant-numeric: tabular-nums; }
+.tp-matrix .tp-mx-xirr { font-size: 10px; color: var(--fg-3, var(--fg-2)); opacity: .85; font-variant-numeric: tabular-nums; }
 .tp-matrix th.tp-mx-mode { font-weight: 600; }
 /* 标注（二十七轮）：红框=该维度全表最优、绿框=最差（红好绿坏沿用涨跌
    配色）；实线=中位总收益额维度、虚线=平均总收益额维度；outline 不挤格宽 */

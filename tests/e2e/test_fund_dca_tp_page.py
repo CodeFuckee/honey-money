@@ -498,7 +498,10 @@ class TestDcaTp:
         点行头只切方式（tp 保持）。"""
         _, frontend_port = servers
         open_dca(page, frontend_port)
-        tb = page.locator(".tp-matrix tbody tr")
+        # 四十四轮起有「总收益额」与「止盈收益率/年化」两张同构矩阵，行首表
+        # 断言限定在第一张（总收益额）表内
+        mx_tbl = page.locator("table.tp-matrix").first
+        tb = mx_tbl.locator("tbody tr")
         expect(tb).to_have_count(8, timeout=10_000)
         # 等额定投行（首行）20% 格：中位 8,600 元 / 平均 9,000 元（反序
         # 12000−3×1000），当前口径高亮
@@ -537,14 +540,36 @@ class TestDcaTp:
         expect(legend).to_contain_text("绿框=最差")
         # mock：中位金额单调增（40% 列最优 / 5% 列最差）、平均金额反序
         # （5% 列最优 / 40% 列最差）→ amount 行首格 = 中位最差（绿实线）+
-        # 平均最优（红虚线）
-        c5 = page.locator(".tp-matrix tbody tr").nth(0).locator("td").nth(0)
+        # 平均最优（红虚线）——四十四轮起限第一张（总收益额）表
+        amt_tbl = page.locator("table.tp-matrix").first
+        c5 = amt_tbl.locator("tbody tr").nth(0).locator("td").nth(0)
         expect(c5).to_have_class(re.compile("tp-mx-worst-med"))
         expect(c5).to_have_class(re.compile("tp-mx-best-avg"))
         # amount 行尾格（40%）= 中位最优（红实线）+ 平均最差（绿虚线）
-        c40 = page.locator(".tp-matrix tbody tr").nth(0).locator("td").nth(7)
+        c40 = amt_tbl.locator("tbody tr").nth(0).locator("td").nth(7)
         expect(c40).to_have_class(re.compile("tp-mx-best-med"))
         expect(c40).to_have_class(re.compile("tp-mx-worst-avg"))
+
+    def test_matrix_rate_and_xirr_table(self, servers, page, mock_dca,
+                                        mock_tp):
+        """E2E-522（四十四轮）：「止盈收益率与年化对比」矩阵表渲染——每格
+        中位/平均止盈收益率与止盈收益年化中位三行，与总收益额矩阵同交互
+        （点格子切换页面止盈点）。"""
+        _, frontend_port = servers
+        open_dca(page, frontend_port)
+        tables = page.locator("table.tp-matrix")
+        expect(tables).to_have_count(2)
+        rate_tbl = page.locator("table.tp-matrix-rate")
+        expect(rate_tbl).to_be_visible()
+        first_cell = rate_tbl.locator("tbody tr").first.locator("td").first
+        # _mx_cell(0.05, 0): median_profit_rate=0.10, mean=0.08, median_xirr=0.18
+        expect(first_cell).to_contain_text("10.0%")
+        expect(first_cell).to_contain_text("平均 8.0%")
+        expect(first_cell).to_contain_text("年化 18.0%")
+        # 同款交互：点 30% 列头 → 排行请求带 tp=0.3
+        rate_tbl.locator("thead th", has_text="30%").first.click()
+        page.wait_for_timeout(400)
+        assert any("tp=0.3" in u for u in mock_tp), mock_tp[-3:]
 
     def test_compare_table_realized_columns(self, servers, page, mock_dca,
                                             mock_tp):
