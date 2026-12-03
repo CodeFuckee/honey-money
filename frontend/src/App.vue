@@ -13,6 +13,7 @@ import AutoComplete from 'primevue/autocomplete'
 import * as echarts from 'echarts/core'
 import { CandlestickChart, BarChart, LineChart, ScatterChart } from 'echarts/charts'
 import { mountDca3DScatter } from './dca3d'
+import BollLadderView from './BollLadderView.vue'
 import { GridComponent, TooltipComponent, DataZoomComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
@@ -54,6 +55,7 @@ const ROUTE_BY_NAV = {
   dash: '/', data: '/data', 'src-sina': '/data/sina',
   'src-ef': '/data/eastmoney', funds: '/data/funds', tasks: '/tasks',
   fundDca: '/data/fund-dca', dcaPlan: '/data/dca-plan',
+  bollLadder: '/data/boll-ladder',
   market: '/data/market-compare',
   crises: '/data/crises',
   backtest: '/backtest', learn: '/learn', stock: '/stock', fund: '/fund',
@@ -124,6 +126,9 @@ function buildQuery() {
     if (dcaPlanOverrides.value.start && dcaPlanStart.value !== '2026-12-02') q.set('start', dcaPlanStart.value)
   } else if (nav === 'crises') {
     if (crisesKey.value) q.set('c', crisesKey.value)
+  } else if (nav === 'bollLadder') {
+    // 深链接：bollLadderRun 由 BollLadderView 写入（回看某任务后可分享/刷新恢复）
+    if (window.__bollLadderRunId) q.set('run', String(window.__bollLadderRunId))
   }
   return q
 }
@@ -300,6 +305,9 @@ function applyUrl() {
   // 金融危机史：?c= 深链接指定危机（合法性在 loadMarketCrises 内校验回落）
   if (NAV_BY_PATH[u.pathname] === 'crises' && q.get('c'))
     crisesKey.value = q.get('c')
+  // BOLL 梯度回测：?run= 深链接指定历史任务（BollLadderView onMounted 消费）
+  if (NAV_BY_PATH[u.pathname] === 'bollLadder' && q.get('run'))
+    window.__bollLadderRunId = +q.get('run') || null
 }
 
 
@@ -1909,6 +1917,94 @@ async function delDcaManualBuy(item) {
   }
 }
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
+
+// 净值走势弹窗（2026-12-03 四十三轮：复用基金详情页 ECharts 双线口径并
+// 叠加回测复权净值第三线——分红再投资口径，从全史首日起链乘归一，与
+// nav_info 锚点卡一致；随当前选中基金自动切换，关闭即释放实例）
+const dcaNavChartVisible = ref(false)
+const dcaNavChart = ref({ status: 'idle', detail: '', navs: [], adj: [] })
+const dcaNavChartEl = ref(null)
+let dcaNavChartInstance = null
+
+async function openDcaNavChart() {
+  dcaNavChartVisible.value = true
+  const code = dcaPlanCode.value
+  dcaNavChart.value = { status: 'loading', detail: '', navs: [], adj: [] }
+  try {
+    const r = await fetch(`/api/funds/${code}/navs?limit=5000&offset=0`)
+    const body = await apiJson(r)
+    if (body.status !== 'up') {
+      dcaNavChart.value = { status: 'down', detail: body.detail || `HTTP ${r.status}`,
+                            navs: [], adj: [] }
+      return
+    }
+    const navs = body.navs || []
+    // 回测复权净值（分红再投资口径）：与引擎 build_growth 同款——优先
+    // pct_chg 链乘，缺失/离谱时用 (unit+分红)/前日 unit 兜底，首日归一 1.0
+    const units = navs.map(n => n.unit_nav)
+    const accums = navs.map(n => n.accum_nav)
+    const adj = []
+    let base = 1.0
+    for (let i = 0; i < navs.length; i++) {
+      let g = null
+      const pct = navs[i].pct_chg
+      if (Number.isFinite(pct) && pct > -50 && pct < 50) {
+        g = pct / 100.0
+      } else if (i > 0 && Number.isFinite(units[i]) && Number.isFinite(units[i - 1])
+                 && units[i - 1] > 0) {
+        const div = Math.max((Number.isFinite(accums[i]) ? accums[i] : 0)
+          - (Number.isFinite(accums[i - 1]) ? accums[i - 1] : 0), 0)
+        g = (units[i] + div) / units[i - 1] - 1.0
+      }
+      base *= (g != null && Number.isFinite(g)) ? (1.0 + g) : 1.0
+      adj.push(Number(base.toFixed(6)))
+    }
+    dcaNavChart.value = { status: 'up', detail: '', navs, adj }
+    await nextTick()
+    renderDcaNavChart()
+  } catch (e) {
+    dcaNavChart.value = { status: 'down', detail: apiErrMsg(e), navs: [], adj: [] }
+  }
+}
+
+function renderDcaNavChart() {
+  if (dcaNavChartInstance) { dcaNavChartInstance.dispose(); dcaNavChartInstance = null }
+  const { navs, adj } = dcaNavChart.value
+  if (!dcaNavChartEl.value || dcaNavChart.value.status !== 'up' || !navs.length) return
+  dcaNavChartInstance = echarts.init(dcaNavChartEl.value)
+  const dates = navs.map(n => n.date)
+  dcaNavChartInstance.setOption({
+    animation: false,
+    tooltip: { trigger: 'axis' },
+    legend: { data: ['单位净值', '累计净值', '回测复权净值'], top: 0 },
+    grid: { left: 72, right: 24, top: 32, bottom: 56 },
+    xAxis: { type: 'category', data: dates, boundary: false, axisLabel: { fontSize: 10 } },
+    yAxis: { scale: true, splitLine: { lineStyle: { color: '#eee' } } },
+    dataZoom: [
+      { type: 'inside', start: 0, end: 100 },
+      { type: 'slider', top: '92%', height: 18, start: 0, end: 100 },
+    ],
+    series: [
+      { name: '单位净值', type: 'line', data: navs.map(n => n.unit_nav),
+        showSymbol: false, lineStyle: { width: 1.4, color: '#0f62fe' } },
+      { name: '累计净值', type: 'line', data: navs.map(n => n.accum_nav),
+        showSymbol: false, lineStyle: { width: 1.2, color: '#ee538b' } },
+      { name: '回测复权净值', type: 'line', data: adj,
+        showSymbol: false, lineStyle: { width: 1.2, color: '#198038', type: 'dashed' } },
+    ],
+  })
+  window.__dcaNavChart = dcaNavChartInstance      // E2E 断言钩子（series 检查）
+}
+
+function disposeDcaNavChart() {
+  if (dcaNavChartInstance) { dcaNavChartInstance.dispose(); dcaNavChartInstance = null }
+}
+const _onDcaNavResize = () => dcaNavChartInstance && dcaNavChartInstance.resize()
+onMounted(() => window.addEventListener('resize', _onDcaNavResize))
+onUnmounted(() => {
+  window.removeEventListener('resize', _onDcaNavResize)
+  disposeDcaNavChart()
+})
 
 // ===== 519 vs 924 行情对比（数据子页：/api/market/519-924，指数日更任务供数；
 // 上证指数同源复刻中信研报图：T 日收盘基线、交易日序偏移对齐 T-280~T+1040，
@@ -3738,7 +3834,7 @@ watch(
               { id: 'backtest', label: '回测' }, { id: 'learn', label: '教学' },
               { id: 'settings', label: '设置' }])"
             :key="n.id" class="nav-item"
-            :class="{ active: activeNav === n.id, 'sub-active': (activeNav.startsWith('src-') || activeNav === 'stock' || activeNav === 'funds' || activeNav === 'fund' || activeNav === 'fundDca' || activeNav === 'dcaPlan' || activeNav === 'market' || activeNav === 'crises') && n.id === 'data' }"
+              :class="{ active: activeNav === n.id, 'sub-active': (activeNav.startsWith('src-') || activeNav === 'stock' || activeNav === 'funds' || activeNav === 'fund' || activeNav === 'fundDca' || activeNav === 'dcaPlan' || activeNav === 'bollLadder' || activeNav === 'market' || activeNav === 'crises') && n.id === 'data' }"
             :title="sidebarCollapsed ? n.label : null"
             @click="setNav(n.id)">
             <svg v-if="n.id === 'dash'" class="nav-icon" viewBox="0 0 20 20" fill="none">
@@ -3806,6 +3902,14 @@ watch(
                 <path d="M10 5.5v4.5l3 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
               定投计划</button>
+            <button class="src-item" :class="{ active: activeNav === 'bollLadder' }"
+              :title="sidebarCollapsed ? 'BOLL 梯度回测' : null" @click="setNav('bollLadder')">
+              <svg class="src-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M2.5 10c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                <path d="M2.5 6.2c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.55"/>
+                <path d="M2.5 13.8c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.55"/>
+              </svg>
+              BOLL 梯度回测</button>
             <button class="src-item" :class="{ active: activeNav === 'market' }"
               :title="sidebarCollapsed ? '519 vs 924 行情' : null" @click="setNav('market')">
               <svg class="src-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -5003,6 +5107,8 @@ watch(
                 <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 可点「设置计划」切换定投基金并保存完整计划参数（均自动落库记住）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
               </div>
               <div class="toolbar-right">
+                <button class="src-seg-btn" title="查看当前定投基金的净值历史走势（单位/累计/回测复权三线）"
+                  @click="openDcaNavChart">净值走势</button>
                 <button class="src-seg-btn" title="切换定投基金并保存方式、止盈点、基础金额、扣款日与起始日"
                   @click="openDcaPlanConfig">设置计划</button>
                 <span class="age-wrap" title="当前轮持仓浮盈率达到该止盈点时全仓止盈并开启新一轮（自动落库保存，下次打开仍记住）">
@@ -5349,7 +5455,37 @@ watch(
                 </div>
                 <p class="note" style="margin: 10px 0 0">历史模拟的窗口是基金全史（{{ dcaPlan.body.window.start }} 起），与你的计划窗口（{{ dcaPlanStart }} 起）不同——过去的表现不代表这份计划未来的结果，历史统计不构成任何操作建议。</p>
               </div>
+
+              <!-- 净值走势弹窗（四十三轮：单位/累计/回测复权三线） -->
+              <Dialog v-model:visible="dcaNavChartVisible" modal
+                :header="`净值历史走势 · ${dcaPlanCode} ${dcaPlan.body?.fund?.name || ''}`"
+                :style="{ width: 'calc(100vw - 10vh)', height: '90vh' }"
+                @hide="disposeDcaNavChart">
+                <div class="dca-rounds-body">
+                  <div v-if="dcaNavChart.status === 'loading'"
+                    style="padding: 28px 16px; text-align: center">
+                    <p class="note" style="margin: 0">正在加载净值历史…</p>
+                  </div>
+                  <div v-else-if="dcaNavChart.status === 'down'"
+                    style="padding: 28px 16px">
+                    <p class="note" style="margin: 0">{{ dcaNavChart.detail || '数据不可用' }}</p>
+                  </div>
+                  <template v-else>
+                    <p class="sub" style="margin: 0 0 8px">
+                      共 {{ dcaNavChart.navs.length }} 个净值日（{{ dcaNavChart.navs.length ? dcaNavChart.navs[0].date : '—' }} ~ {{ dcaNavChart.navs.length ? dcaNavChart.navs[dcaNavChart.navs.length - 1].date : '—' }}）· 绿色虚线为「回测复权净值」（分红再投资口径，与页头锚点卡及计划重放引擎同口径），用于解释单位净值与回测口径的差异；可拖动下方滑块缩放区间。
+                    </p>
+                    <div ref="dcaNavChartEl" class="dca-nav-chart" data-dca-nav-chart></div>
+                  </template>
+                </div>
+              </Dialog>
             </template>
+          </template>
+
+          <!-- ===== BOLL 梯度回测（数据子页：/data/boll-ladder；下轨梯买 +
+               中轨突破加仓 + 上轨清仓，全市场逐股聚合期望/波动/回撤，
+               6 组配比矩阵横向对比——独立组件 BollLadderView.vue） ===== -->
+          <template v-else-if="activeNav === 'bollLadder'">
+            <BollLadderView />
           </template>
 
           <!-- ===== 519 vs 924 行情对比（数据子页：/api/market/519-924；
@@ -6984,6 +7120,7 @@ body {
 .fund-pick-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fund-pick-type { font-size: 11px; color: var(--fg-3); white-space: nowrap; }
 .fund-pick-empty { padding: 10px; font-size: 12px; color: var(--fg-3); text-align: center; }
+.dca-nav-chart { width: 100%; height: calc(90vh - 160px); min-height: 420px; }
 .browse-pager {
   display: flex; align-items: center; justify-content: center; gap: 18px;
   margin-top: 16px; font-size: 12px; color: var(--fg-2);

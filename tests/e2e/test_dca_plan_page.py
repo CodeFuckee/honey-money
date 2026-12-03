@@ -36,7 +36,10 @@
   显「未找到匹配基金」；基础金额填 50（<100）被拦截不发 POST /config；
 - E2E-520 P0 净值与回测/回撤锚点卡（2026-12-03 四十二轮）：展示最新单位/累计
   净值、回测复权净值与复权因子、历史最高复权净值与峰值出现日期及当前回撤、
-  回测起点基准净值与起点日期。
+  回测起点基准净值与起点日期；
+- E2E-521 P0 净值走势弹窗三线图（2026-12-03 四十三轮）：点「净值走势」→
+  请求 /api/funds/{code}/navs → 弹窗渲染单位/累计/回测复权三线 ECharts 图与
+  净值日数副标题，切换基金后弹窗随新基金刷新。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -176,9 +179,50 @@ def mock_plan_full(page):
     deleted = set()
     manuals = []
     next_id = [1]
+    active = {"code": "000311"}
+    prefs = {
+        "000311": {"name": "景顺长城沪深300指数增强A", "method": "dd_ladder",
+                   "tp": 0.20, "base": 1000.0, "buy_day": 10,
+                   "start": "2026-12-02"},
+        "110030": {"name": "易方达沪深300量化增强A", "method": "dd_ladder",
+                   "tp": 0.20, "base": 1000.0, "buy_day": 10,
+                   "start": "2026-12-02"},
+    }
+
+    def plan_payload():
+        c = active["code"]
+        p = prefs[c]
+        b = _plan_body(deleted, manuals)
+        b["fund"] = {"code": c, "name": p["name"], "fund_type": "指数型-股票"}
+        return b
 
     def handler(route):
+        if route.request.method == "GET" and "/api/funds?" in route.request.url:
+            q = parse_qs(urlparse(route.request.url).query).get("q", [""])[0]
+            hits = []
+            if q and ("110030" in q or "易方达" in q):
+                hits = [{"code": "110030", "name": "易方达沪深300量化增强A",
+                         "fund_type": "指数型-股票"}]
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"status": "up", "total": len(hits),
+                                           "funds": hits}))
+            return
         if route.request.method == "POST":
+            path = urlparse(route.request.url).path
+            if path.endswith("/config"):
+                body = json.loads(route.request.post_data or "{}")
+                c = body["code"]
+                p = prefs.setdefault(c, {"name": c})
+                for k in ("method", "tp", "base", "buy_day", "start"):
+                    if body.get(k) is not None:
+                        p[k] = body[k]
+                if body.get("set_active"):
+                    active["code"] = c
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up", "code": c,
+                                               "active_code": active["code"],
+                                               **p}))
+                return
             path = urlparse(route.request.url).path
             if path.endswith("delete-buy"):
                 body = json.loads(route.request.post_data or "{}")
@@ -223,14 +267,17 @@ def mock_plan_full(page):
                           body=json.dumps(BACKTEST_BODY))
             return
         route.fulfill(status=200, content_type="application/json",
-                      body=json.dumps(_plan_body(deleted, manuals)))
+                      body=json.dumps(plan_payload()))
 
-    # plan* 不匹配子路径（Playwright * 不跨 /），删除/恢复/手动需显式注册
+    # plan* 不匹配子路径（Playwright * 不跨 /），删除/恢复/手动需显式注册；
+    # /api/funds?q= 搜索（尾缀通配，避免 **/api/funds?* 抢先吞掉子路径）
+    page.route("**/api/funds?q=*", handler)
     page.route("**/api/funds/dca/plan*", handler)
     page.route("**/api/funds/dca/plan/delete-buy", handler)
     page.route("**/api/funds/dca/plan/restore-buy", handler)
     page.route("**/api/funds/dca/plan/manual-buy", handler)
     page.route("**/api/funds/dca/plan/delete-manual-buy", handler)
+    page.route("**/api/funds/dca/plan/config", handler)
     page.route("**/api/funds/dca/backtest-fund", handler)
     return bt_calls
 
@@ -761,6 +808,71 @@ class TestDcaPlanPage:
         c_base = card.locator(".dc-item", has_text="回测起点基准")
         expect(c_base).to_contain_text("1.0000")
         expect(c_base).to_contain_text("2013-10-29")
+
+    def test_nav_history_chart_dialog_three_lines(self, servers, page,
+                                                  mock_plan_full):
+        """E2E-521（四十三轮）：点「净值走势」→ GET /api/funds/000311/navs →
+        弹窗渲染 ECharts 三线图（单位/累计/回测复权）与净值日数副标题；
+        切换基金到 110030 后再点按钮，弹窗随新基金刷新。"""
+        _, frontend_port = servers
+        nav_calls = []
+
+        def navs_handler(route):
+            code = route.request.url.split("/api/funds/")[1].split("/navs")[0]
+            nav_calls.append(code)
+            n = 60
+            navs = [{"date": f"2024-{(i // 28) + 1:02d}-{(i % 28) + 1:02d}",
+                     "unit_nav": round(1.0 + i * 0.01, 4),
+                     "accum_nav": round(1.05 + i * 0.012, 4),
+                     "pct_chg": 1.0, "unit_money": None, "source": "em"}
+                    for i in range(n)]
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"status": "up", "code": code,
+                                           "count": n, "navs": navs,
+                                           "risk": None}))
+
+        page.route("**/api/funds/*/navs*", navs_handler)
+
+        _open_plan(page, frontend_port)
+        console_errors = []
+        page.on("console", lambda m: console_errors.append(m.text)
+                if m.type == "error" else None)
+        page.on("pageerror", lambda e: console_errors.append(str(e)))
+        page.get_by_role("button", name="净值走势").click()
+        dlg = page.get_by_role("dialog", name=re.compile("净值历史走势"))
+        expect(dlg).to_be_visible(timeout=5_000)
+        expect(dlg).to_contain_text("000311 景顺长城沪深300指数增强A")
+        expect(dlg).to_contain_text("60 个净值日")
+        chart = dlg.locator("[data-dca-nav-chart] canvas")
+        expect(chart.first).to_be_visible(timeout=5_000)
+        series = page.evaluate("window.__dcaNavChart?.getOption()?.series"
+                               "?.map(s => s.name)")
+        assert series == ["单位净值", "累计净值", "回测复权净值"], series
+        adj_data = page.evaluate(
+            "window.__dcaNavChart?.getOption()?.series[2]?.data")
+        # 首日 pct_chg=1% 已按 1.01 链乘（引擎同款口径），非归一 1.0
+        assert adj_data and len(adj_data) == 60
+        assert adj_data[0] == pytest.approx(1.01, abs=1e-6)
+        assert nav_calls == ["000311"]
+
+        # 切换基金到 110030 后再点「净值走势」，弹窗随新基金刷新
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="设置计划").click()
+        cfg_dlg = page.get_by_role("dialog", name="定投计划设置")
+        cfg_dlg.get_by_label("搜索基金").fill("110030")
+        hit = cfg_dlg.locator(".fund-pick-item", has_text="易方达沪深300量化增强A")
+        expect(hit).to_be_visible(timeout=5_000)
+        hit.click()
+        cfg_dlg.get_by_role("button", name="保存并生效").click()
+        expect(cfg_dlg).to_be_hidden(timeout=10_000)
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("110030", timeout=10_000)
+
+        page.get_by_role("button", name="净值走势").click()
+        dlg2 = page.get_by_role("dialog", name=re.compile("净值历史走势"))
+        expect(dlg2).to_be_visible(timeout=5_000)
+        expect(dlg2).to_contain_text("110030 易方达沪深300量化增强A")
+        assert nav_calls == ["000311", "110030"]
 
 
 

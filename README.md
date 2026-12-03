@@ -124,7 +124,8 @@ backend/            Python 后端（FastAPI）
                       基础金额、扣款日与起始日并切换默认激活基金（存于
                       app_settings['dca_plan_active_code']，无参数打开自动恢复，
                       URL 深链接优先不覆写，前端「设置计划」弹窗支持搜索含 QDII
-                      基金点选）；2026-12-02~03 三十五~四十二轮）+
+                      基金点选，页头「净值走势」按钮弹出大弹窗展示单位/累计/
+                      回测复权三线净值历史走势）；2026-12-02~03 三十五~四十三轮）+
                       「截止上次止盈日（已落袋）」十二字段 full_last_tp(+_disc/_nom)/
                       full_cur_invested(+_disc/_nom)/full_cur_profit_rate(+_disc/_nom)/
                       full_cur_xirr(+_disc/_nom)（全史窗口，2026-12-01 三十二轮改
