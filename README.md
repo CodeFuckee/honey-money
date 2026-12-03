@@ -112,7 +112,9 @@ backend/            Python 后端（FastAPI）
                       base/day/start 参数化，按引擎原规则重放「起始日 +
                       每月 N 号」计划——回撤峰值含计划前全史、首期=起始日
                       （kickoff）、费率口径 disc=A 类一折；响应当前轮
-                      进行中状态/本月扣款预告/买入明细/止盈轮次/同策略
+                      进行中状态/净值与回测回撤锚点（最新单位与累计净值、
+                      回测复权净值与复权因子、历史峰值及出现日期、回测起点
+                      基准）/本月扣款预告/买入明细/止盈轮次/同策略
                       全史回测参考（查询配 lock_timeout/statement_timeout 防锁表
                       拖死主状态）；配套 POST delete-buy/restore-buy 手动
                       删除与恢复自动期次、POST manual-buy/delete-manual-buy
@@ -122,7 +124,7 @@ backend/            Python 后端（FastAPI）
                       基础金额、扣款日与起始日并切换默认激活基金（存于
                       app_settings['dca_plan_active_code']，无参数打开自动恢复，
                       URL 深链接优先不覆写，前端「设置计划」弹窗支持搜索含 QDII
-                      基金点选）；2026-12-02~03 三十五~四十一轮）+
+                      基金点选）；2026-12-02~03 三十五~四十二轮）+
                       「截止上次止盈日（已落袋）」十二字段 full_last_tp(+_disc/_nom)/
                       full_cur_invested(+_disc/_nom)/full_cur_profit_rate(+_disc/_nom)/
                       full_cur_xirr(+_disc/_nom)（全史窗口，2026-12-01 三十二轮改

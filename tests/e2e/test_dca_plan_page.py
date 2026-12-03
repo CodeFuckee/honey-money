@@ -33,7 +33,10 @@
   → 搜索 110030 并点选 → 修改方式/止盈点/基础金额/扣款日/起始日 → 保存并生效
   → POST /config 含 set_active=True → 页面更新为新基金与新参数，整页无参数刷新仍记住；
 - E2E-519 P1 基金搜索空态与非法金额校验拦截（2026-12-03 四十一轮）：无结果关键词
-  显「未找到匹配基金」；基础金额填 50（<100）被拦截不发 POST /config。
+  显「未找到匹配基金」；基础金额填 50（<100）被拦截不发 POST /config；
+- E2E-520 P0 净值与回测/回撤锚点卡（2026-12-03 四十二轮）：展示最新单位/累计
+  净值、回测复权净值与复权因子、历史最高复权净值与峰值出现日期及当前回撤、
+  回测起点基准净值与起点日期。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -50,6 +53,14 @@ PLAN_BODY = {
     "fund": {"code": "000311", "name": "景顺长城沪深300指数增强A",
              "fund_type": "指数型-股票"},
     "window": {"start": "2013-10-29", "end": "2026-12-01"},
+    "nav_info": {
+        "date": "2026-12-01", "unit_nav": 2.5070, "accum_nav": 2.9120,
+        "adj_nav": 2.9064, "adj_factor": 1.1593,
+        "peak_adj_nav": 3.7213, "peak_unit_nav": 3.2100,
+        "peak_date": "2021-02-10", "drawdown": -0.2190,
+        "base_date": "2013-10-29", "base_adj_nav": 1.0000,
+        "base_unit_nav": 1.0000,
+    },
     "plan": {"method": "dd_ladder", "tp": 0.2, "base": 1000.0,
              "buy_day": 10, "start": "2026-12-02", "fee": "disc"},
     "state": {"rounds": 0, "round_start": None, "invested": None,
@@ -243,7 +254,7 @@ class TestDcaPlanPage:
               ).to_contain_text("2,000 元")
         expect(page.locator(".dc-item", has_text="预估倍数")
               ).to_contain_text("2×")
-        expect(page.locator(".dc-item", has_text="当前回撤")
+        expect(page.locator(".dc-item", has_text="当前回撤").first
               ).to_contain_text("-21.9%")
         expect(page.locator(".dc-item", has_text="计划轮次")
               ).to_contain_text("1")
@@ -725,6 +736,32 @@ class TestDcaPlanPage:
         expect(dlg).to_be_visible()
         expect(dlg.get_by_role("alert")).to_contain_text("100")
         assert config_calls == []
+
+    def test_nav_info_card_renders_latest_adj_peak_and_dates(self, servers,
+                                                             page, mock_plan):
+        """E2E-520（四十二轮）：头部 4 格「净值与回测/回撤锚点」卡展示最新单位
+        与累计净值+日期、回测复权净值+复权因子、历史峰值+峰值出现日期+当前回撤、
+        以及回测起点基准+起点日期。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        card = page.locator("[data-nav-info]")
+        expect(card).to_be_visible()
+        c_unit = card.locator(".dc-item", has_text="最新单位净值")
+        expect(c_unit).to_contain_text("2.5070")
+        expect(c_unit).to_contain_text("2026-12-01")
+        expect(c_unit).to_contain_text("2.9120")
+        c_adj = card.locator(".dc-item", has_text="回测复权净值")
+        expect(c_adj).to_contain_text("2.9064")
+        expect(c_adj).to_contain_text("2026-12-01")
+        expect(c_adj).to_contain_text("1.1593×")
+        c_peak = card.locator(".dc-item", has_text="历史峰值")
+        expect(c_peak).to_contain_text("3.7213")
+        expect(c_peak).to_contain_text("2021-02-10")
+        expect(c_peak).to_contain_text("-21.9%")
+        c_base = card.locator(".dc-item", has_text="回测起点基准")
+        expect(c_base).to_contain_text("1.0000")
+        expect(c_base).to_contain_text("2013-10-29")
+
 
 
 

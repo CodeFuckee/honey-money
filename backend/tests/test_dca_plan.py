@@ -1384,4 +1384,74 @@ class TestPlanFundAndFullPrefs:
         assert captured["buy_day"] == 15
 
 
+# ===== 四十二轮：净值与回测/回撤锚点（nav_info） =====
+
+class TestBuildPlanNavInfo:
+    def test_nav_info_latest_peak_factor_and_dates(self):
+        """build_plan 派生 nav_info：含最新单位/累计/复权净值与复权因子、
+        全史峰值复权净值与峰值出现日期、当前回撤、以及全史首日基准。"""
+        # 构造 40 日净值：第 15 日冲顶，其后回落；单位净值模拟分红折半以检验复权因子
+        g = np.zeros(40)
+        g[1:16] = 0.02       # 2024-01-16 达到峰值
+        g[16:] = -0.01       # 之后连续回落
+        dates = pd.date_range("2024-01-01", periods=40, freq="D")
+        adj = np.cumprod(1.0 + g)
+        unit = adj * 0.8     # 模拟分红后单位净值 < 复权净值 → 复权因子 = 1.25
+        accum = adj * 0.95
+        nav = pd.DataFrame({
+            "code": "000311", "nav_date": dates, "unit_nav": unit,
+            "accum_nav": accum, "pct_chg": g * 100.0,
+        })
+        out = dca_plan.build_plan(
+            nav, "测试A", "指数型-股票",
+            method="dd_ladder", tp=0.20, base=1000, buy_day=10,
+            start="2024-01-01",
+        )
+        info = out["nav_info"]
+        assert info["date"] == "2024-02-09"
+        assert info["unit_nav"] == pytest.approx(round(float(unit[-1]), 4))
+        assert info["accum_nav"] == pytest.approx(round(float(accum[-1]), 4))
+        assert info["adj_nav"] == pytest.approx(round(float(adj[-1]), 4))
+        assert info["adj_factor"] == pytest.approx(1.25, abs=1e-3)
+        assert info["peak_date"] == "2024-01-16"
+        assert info["peak_adj_nav"] == pytest.approx(round(float(adj[15]), 4))
+        assert info["peak_unit_nav"] == pytest.approx(round(float(unit[15]), 4))
+        assert info["drawdown"] == pytest.approx(
+            round(float(adj[-1] / adj[15] - 1.0), 4))
+        assert info["base_date"] == "2024-01-01"
+        assert info["base_adj_nav"] == pytest.approx(round(float(adj[0]), 4))
+        assert info["base_unit_nav"] == pytest.approx(round(float(unit[0]), 4))
+
+    def test_nav_info_peak_is_latest_day_zero_drawdown(self):
+        """单调上涨：峰值日即最新交易日，当前回撤恒为 0.0。"""
+        nav = _nav_frame(np.full(30, 0.005))
+        out = dca_plan.build_plan(
+            nav, "测试A", "指数型-股票",
+            method="dd_ladder", tp=0.20, base=1000, buy_day=10,
+            start="2024-01-01",
+        )
+        info = out["nav_info"]
+        assert info["peak_date"] == info["date"]
+        assert info["drawdown"] == 0.0
+        assert info["peak_adj_nav"] == info["adj_nav"]
+
+    def test_nav_info_handles_nan_or_zero_unit_nav(self):
+        """边界防御：末行 unit_nav 为 NaN 或 0、accum_nav 为 NaN 时，
+        不抛错也不产出 NaN/Inf，unit_nav/adj_factor 优雅返回 None。"""
+        nav = _nav_frame(np.full(20, 0.002))
+        nav.loc[nav.index[-1], "unit_nav"] = np.nan
+        nav.loc[nav.index[-1], "accum_nav"] = np.nan
+        out = dca_plan.build_plan(
+            nav, "测试A", "指数型-股票",
+            method="dd_ladder", tp=0.20, base=1000, buy_day=10,
+            start="2024-01-01",
+        )
+        info = out["nav_info"]
+        assert info["unit_nav"] is None
+        assert info["accum_nav"] is None
+        assert info["adj_factor"] is None
+        assert info["adj_nav"] is not None
+
+
+
 

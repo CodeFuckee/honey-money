@@ -5076,6 +5076,33 @@ watch(
                 <p class="note" style="margin: 10px 0 0">行动指引：每个扣款日（{{ dcaPlanDay }} 号，遇非交易日为下一净值日）打开本页看「本期预估金额」按档位扣款；浮盈触及 {{ pct0(dcaPlanTp) }} 的当日（15:00 前）全部赎回，下个扣款日重新开始一轮。历史回测为统计参考，不构成操作建议。</p>
               </div>
 
+              <!-- 净值与回测/回撤锚点（四十二轮） -->
+              <div class="card" data-nav-info style="padding: 14px 18px; margin: 12px 0"
+                v-if="dcaPlan.body.nav_info">
+                <div class="dc-grid" style="grid-template-columns: repeat(4, 1fr)">
+                  <div class="dc-item" title="基金最新披露的单位净值（与基金 APP 展示一致）及披露日期">
+                    <div class="dc-label">最新单位净值<span class="dc-hint mono">{{ dcaPlan.body.nav_info.date }}</span></div>
+                    <div class="dc-value mono">{{ dcaPlan.body.nav_info.unit_nav != null ? dcaPlan.body.nav_info.unit_nav.toFixed(4) : '—' }}</div>
+                    <div class="dc-label" style="font-weight: 400">累计净值 <span class="mono">{{ dcaPlan.body.nav_info.accum_nav != null ? dcaPlan.body.nav_info.accum_nav.toFixed(4) : '—' }}</span></div>
+                  </div>
+                  <div class="dc-item" title="计划重放与历史回测引擎使用的复权净值（分红再投资口径，从全史首日起链乘归一）；复权因子 = 复权净值 ÷ 单位净值">
+                    <div class="dc-label">回测复权净值<span class="dc-hint mono">{{ dcaPlan.body.nav_info.date }}</span></div>
+                    <div class="dc-value mono" style="color: #0f62fe">{{ dcaPlan.body.nav_info.adj_nav != null ? dcaPlan.body.nav_info.adj_nav.toFixed(4) : '—' }}</div>
+                    <div class="dc-label" style="font-weight: 400">复权因子 <span class="mono">{{ dcaPlan.body.nav_info.adj_factor != null ? dcaPlan.body.nav_info.adj_factor.toFixed(4) + '×' : '—' }}</span></div>
+                  </div>
+                  <div class="dc-item" title="回撤加码用于计算当前回撤的全史最高复权净值及其出现日期">
+                    <div class="dc-label">历史峰值（回撤锚点）<span class="dc-hint mono">{{ dcaPlan.body.nav_info.peak_date }}</span></div>
+                    <div class="dc-value mono">{{ dcaPlan.body.nav_info.peak_adj_nav != null ? dcaPlan.body.nav_info.peak_adj_nav.toFixed(4) : '—' }}</div>
+                    <div class="dc-label" style="font-weight: 400">当前回撤 <span class="mono">{{ dcaPlan.body.nav_info.drawdown != null ? pct1(dcaPlan.body.nav_info.drawdown) : '—' }}</span></div>
+                  </div>
+                  <div class="dc-item" title="回测复权净值序列的全史起点日期与首日基准值">
+                    <div class="dc-label">回测起点基准<span class="dc-hint mono">{{ dcaPlan.body.nav_info.base_date }}</span></div>
+                    <div class="dc-value mono">{{ dcaPlan.body.nav_info.base_adj_nav != null ? dcaPlan.body.nav_info.base_adj_nav.toFixed(4) : '—' }}</div>
+                    <div class="dc-label" style="font-weight: 400">首日单位净值 <span class="mono">{{ dcaPlan.body.nav_info.base_unit_nav != null ? dcaPlan.body.nav_info.base_unit_nav.toFixed(4) : '—' }}</span></div>
+                  </div>
+                </div>
+              </div>
+
               <!-- 当前轮状态 -->
               <div class="dc-grid" style="grid-template-columns: repeat(5, 1fr); margin: 12px 0">
                 <div class="dc-item">

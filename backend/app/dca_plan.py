@@ -177,6 +177,17 @@ SELECT f.full_months, f.full_rounds, f.full_invested,
 """
 
 
+def _finite_nav(val) -> float | None:
+    """净值标量清洗：NaN/Inf/None → None，否则保留 4 位小数。"""
+    if val is None:
+        return None
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 4) if math.isfinite(v) else None
+
+
 def _mult_of(method: str, dd: float | None):
     """回撤梯度方式的倍数预估（dd 为 None 或非梯度方式 → None）。"""
     ladder = DD_LADDERS.get(method)
@@ -313,11 +324,38 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
             next_y, next_m = y + (mth == 12), (mth % 12) + 1
             next_buy_date = f"{next_y:04d}-{next_m:02d}-{buy_day:02d}"
 
+    # —— 净值与回测/回撤锚点（四十二轮）：最新单位/累计/复权净值、复权因子、
+    # 全史最高复权净值（回撤计算锚点）与峰值日期、以及全史首日基准 ——
+    peak_idx = int(adj.argmax())
+    latest_unit = _finite_nav(nav["unit_nav"].iloc[-1])
+    latest_accum = _finite_nav(nav["accum_nav"].iloc[-1])
+    latest_adj = round(float(adj[-1]), 4)
+    adj_factor = (round(float(adj[-1]) / float(nav["unit_nav"].iloc[-1]), 4)
+                  if latest_unit is not None and latest_unit > 0 else None)
+    peak_adj = round(float(adj[peak_idx]), 4)
+    peak_unit = _finite_nav(nav["unit_nav"].iloc[peak_idx])
+    base_unit = _finite_nav(nav["unit_nav"].iloc[0])
+    nav_info = {
+        "date": str(end_date.date()),
+        "unit_nav": latest_unit,
+        "accum_nav": latest_accum,
+        "adj_nav": latest_adj,
+        "adj_factor": adj_factor,
+        "peak_adj_nav": peak_adj,
+        "peak_unit_nav": peak_unit,
+        "peak_date": str(dates[peak_idx].date()),
+        "drawdown": round(float(adj[-1] / adj[peak_idx] - 1.0), 4),
+        "base_date": str(dates[0].date()),
+        "base_adj_nav": round(float(adj[0]), 4),
+        "base_unit_nav": base_unit,
+    }
+
     return {
         "fund": {"code": nav["code"].iloc[0], "name": name,
                  "fund_type": fund_type},
         "window": {"start": str(dates[0].date()),
                    "end": str(end_date.date())},
+        "nav_info": nav_info,
         "plan": {"method": method, "tp": tp, "base": base,
                  "buy_day": buy_day, "start": start, "fee": _PLAN_FEE},
         "state": {"rounds": res["rounds"],
