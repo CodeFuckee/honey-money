@@ -28,7 +28,12 @@
   20%→25% → POST /api/funds/dca/plan/config → 止盈线与参考卡同步 25%，
   切走再从侧栏重进仍自动回显 25%；
 - E2E-517 P1 URL 深链接 ?tp= 优先于落库默认值（2026-12-03 四十轮）：库内保存
-  25%，深链接 ?tp=0.3 访问时优先按 30% 请求且不覆写库值。
+  25%，深链接 ?tp=0.3 访问时优先按 30% 请求且不覆写库值；
+- E2E-518 P0 搜索切换定投基金并保存完整参数（2026-12-03 四十一轮）：点「设置计划」
+  → 搜索 110030 并点选 → 修改方式/止盈点/基础金额/扣款日/起始日 → 保存并生效
+  → POST /config 含 set_active=True → 页面更新为新基金与新参数，整页无参数刷新仍记住；
+- E2E-519 P1 基金搜索空态与非法金额校验拦截（2026-12-03 四十一轮）：无结果关键词
+  显「未找到匹配基金」；基础金额填 50（<100）被拦截不发 POST /config。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -276,12 +281,13 @@ class TestDcaPlanPage:
         assert qs["start"] == ["2026-11-15"]
 
     def test_base_amount_input_on_page(self, servers, page, mock_plan):
-        """E2E-508（三十五轮追修）：页头「每期基础金额」输入框填 2000 →
-        防抖后请求带 base=2000，URL 同步 base=2000。"""
+        """E2E-508（三十五轮追修，四十一轮适配落库默认）：初始按服务端返回回显
+        1000，页头「每期基础金额」输入框填 2000 → 防抖后请求带 base=2000，
+        URL 同步 base=2000。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
-        assert any("base=1000" in u for u in mock_plan), mock_plan
         box = page.get_by_role("spinbutton", name="每期基础金额")
+        expect(box).to_have_value("1000")
         box.fill("2000")
         box.press("Enter")                  # PrimeVue InputNumber 回车提交
         page.wait_for_timeout(900)          # 400ms 防抖 + 请求余量
@@ -568,5 +574,157 @@ class TestDcaPlanPage:
               ).to_contain_text("止盈 30%")
         assert any("tp=0.3" in u for u in get_urls), get_urls
         assert config_calls == []
+
+    def test_plan_config_switch_fund_and_persist(self, servers, page):
+        """E2E-518（四十一轮）：点「设置计划」→ 搜索 110030 并点选 → 修改
+        方式/止盈点/金额/扣款日/起始日 → 保存并生效 → POST /config 带
+        set_active=True 与完整参数 → 页面切换至 110030；整页无参数刷新仍记住。"""
+        _, frontend_port = servers
+        state = {
+            "active_code": "000311",
+            "prefs": {
+                "000311": {"name": "景顺长城沪深300指数增强A",
+                           "method": "dd_ladder", "tp": 0.20,
+                           "base": 1000.0, "buy_day": 10,
+                           "start": "2026-12-02"},
+                "110030": {"name": "易方达沪深300量化增强A",
+                           "method": "dd_ladder", "tp": 0.20,
+                           "base": 1000.0, "buy_day": 10,
+                           "start": "2026-12-02"},
+            },
+        }
+        config_calls = []
+        search_urls = []
+
+        def funds_handler(route):
+            search_urls.append(route.request.url)
+            q = parse_qs(urlparse(route.request.url).query).get("q", [""])[0]
+            hits = []
+            if "110030" in q or "易方达" in q:
+                hits = [{"code": "110030", "name": "易方达沪深300量化增强A",
+                         "fund_type": "指数型-股票"}]
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"status": "up", "total": len(hits),
+                                           "funds": hits}))
+
+        def plan_handler(route):
+            if route.request.method == "POST":
+                body = json.loads(route.request.post_data or "{}")
+                config_calls.append(body)
+                c = body["code"]
+                p = state["prefs"].setdefault(c, {"name": c})
+                for k in ("method", "tp", "base", "buy_day", "start"):
+                    if body.get(k) is not None:
+                        p[k] = body[k]
+                if body.get("set_active"):
+                    state["active_code"] = c
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up", "code": c,
+                                               "active_code": state["active_code"],
+                                               **p}))
+                return
+            c = state["active_code"]
+            p = state["prefs"][c]
+            b = _plan_body(base_body=PLAN_BODY_FULL)
+            b["fund"]["code"] = c
+            b["fund"]["name"] = p["name"]
+            b["plan"].update({"method": p["method"], "tp": p["tp"],
+                              "base": p["base"], "buy_day": p["buy_day"],
+                              "start": p["start"]})
+            b["active_code"] = c
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds?*", funds_handler)
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        page.route("**/api/funds/dca/plan/config", plan_handler)
+
+        _open_plan(page, frontend_port)
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("000311")
+
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        expect(dlg).to_be_visible()
+
+        dlg.get_by_label("搜索基金").fill("110030")
+        hit = dlg.locator(".fund-pick-item", has_text="易方达沪深300量化增强A")
+        expect(hit).to_be_visible(timeout=5_000)
+        hit.click()
+        expect(dlg).to_contain_text("110030 易方达沪深300量化增强A")
+
+        dlg.get_by_label("定投方式").select_option("pl_ladder")
+        dlg.get_by_label("计划止盈点").select_option("0.25")
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        base_in.fill("2000")
+        base_in.press("Tab")
+        day_in = dlg.get_by_role("spinbutton", name="每月扣款日")
+        day_in.fill("15")
+        day_in.press("Tab")
+        dlg.get_by_label("计划起始日").fill("2026-11-15")
+        dlg.get_by_role("button", name="保存并生效").click()
+
+        expect(dlg).to_be_hidden(timeout=10_000)
+        expect(page.locator("p.note", has_text="已保存定投计划：110030")
+              ).to_be_visible()
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("110030 易方达沪深300量化增强A")
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("每月 15 号")
+        expect(page.get_by_label("止盈点")).to_have_value("0.25")
+        assert any("q=110030" in u for u in search_urls)
+        assert config_calls == [{
+            "code": "110030", "method": "pl_ladder", "tp": 0.25,
+            "base": 2000, "buy_day": 15, "start": "2026-11-15",
+            "set_active": True,
+        }]
+
+        # 无参数整页刷新 /data/dca-plan，仍自动恢复 110030 及全部保存参数
+        page.goto(f"http://127.0.0.1:{frontend_port}/data/dca-plan")
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("110030 易方达沪深300量化增强A", timeout=10_000)
+        expect(page.get_by_label("止盈点")).to_have_value("0.25")
+        expect(page.get_by_role("spinbutton", name="每期基础金额")
+              ).to_have_value("2000")
+
+    def test_plan_config_search_empty_and_validation(self, servers, page):
+        """E2E-519（四十一轮）：搜不存在关键词显「未找到匹配基金」；金额填 50
+        被校验拦截、弹窗显错误提示且不发 POST /config。"""
+        _, frontend_port = servers
+        config_calls = []
+
+        def funds_handler(route):
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"status": "up", "total": 0,
+                                           "funds": []}))
+
+        def plan_handler(route):
+            if route.request.method == "POST":
+                config_calls.append(route.request.url)
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up"}))
+                return
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(PLAN_BODY))
+
+        page.route("**/api/funds?*", funds_handler)
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        page.route("**/api/funds/dca/plan/config", plan_handler)
+
+        _open_plan(page, frontend_port)
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        dlg.get_by_label("搜索基金").fill("zzzzzz")
+        expect(dlg.locator(".fund-pick-empty", has_text="未找到匹配基金")
+              ).to_be_visible(timeout=5_000)
+
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        base_in.fill("50")
+        base_in.press("Tab")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_visible()
+        expect(dlg.get_by_role("alert")).to_contain_text("100")
+        assert config_calls == []
+
 
 

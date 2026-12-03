@@ -118,8 +118,11 @@ backend/            Python 后端（FastAPI）
                       删除与恢复自动期次、POST manual-buy/delete-manual-buy
                       手动添加与删除定投记录（按当日复权净值+一折费率折算、
                       替代当月自动扣款、支持 T+1 待净值与非交易日顺延）、以及
-                      POST config 按基金持久化八档止盈点（无 ?tp= 自动恢复，
-                      URL 深链接优先不覆写）；2026-12-02~03 三十五~四十轮）+
+                      POST config 按基金局部/全量持久化定投方式、八档止盈点、
+                      基础金额、扣款日与起始日并切换默认激活基金（存于
+                      app_settings['dca_plan_active_code']，无参数打开自动恢复，
+                      URL 深链接优先不覆写，前端「设置计划」弹窗支持搜索含 QDII
+                      基金点选）；2026-12-02~03 三十五~四十一轮）+
                       「截止上次止盈日（已落袋）」十二字段 full_last_tp(+_disc/_nom)/
                       full_cur_invested(+_disc/_nom)/full_cur_profit_rate(+_disc/_nom)/
                       full_cur_xirr(+_disc/_nom)（全史窗口，2026-12-01 三十二轮改

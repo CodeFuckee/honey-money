@@ -1152,3 +1152,236 @@ class TestPlanTpPrefsAndLockGuards:
         assert checked == 3
 
 
+# ===== 四十一轮：定投基金设置与全参数持久化（active_code + prefs 扩列） =====
+
+class _FullPrefsConn:
+    """完整计划配置连接桩：支持 app_settings、fund_basic 存在校验与
+    fund_dca_plan_prefs 的 COALESCE 部分更新。"""
+
+    def __init__(self, prefs=None, settings=None, valid_codes=None):
+        self.prefs = {k: dict(v) for k, v in (prefs or {}).items()}
+        self.settings = dict(settings or {})
+        self.valid_codes = set(valid_codes or {"000311", "110030"})
+        self.executed = []
+        self._fetch_one = None
+        self._fetch_all = []
+
+    def commit(self):
+        pass
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        self._fetch_one = None
+        self._fetch_all = []
+        s = sql.lstrip()
+        if "FROM fund_basic" in sql and "SELECT 1" in s and params:
+            self._fetch_one = (1,) if params[0] in self.valid_codes else None
+        elif "INSERT INTO app_settings" in sql and params:
+            self.settings[params[0]] = str(params[1])
+        elif "FROM app_settings" in sql and s.startswith("SELECT") and params:
+            val = self.settings.get(params[0])
+            self._fetch_one = (val,) if val is not None else None
+        elif "INSERT INTO fund_dca_plan_prefs" in sql and params:
+            code, tp, method, base, buy_day, start_date = params
+            old = self.prefs.get(code, {})
+            self.prefs[code] = {
+                "tp": tp if tp is not None else old.get("tp", 0.2),
+                "method": method if method is not None else old.get("method"),
+                "base": base if base is not None else old.get("base"),
+                "buy_day": buy_day if buy_day is not None else old.get("buy_day"),
+                "start_date": (start_date if start_date is not None
+                               else old.get("start_date")),
+            }
+        elif "FROM fund_dca_plan_prefs" in sql and s.startswith("SELECT") and params:
+            p = self.prefs.get(params[0])
+            if p is not None:
+                self._fetch_one = (
+                    p.get("tp"), p.get("method"), p.get("base"),
+                    p.get("buy_day"), p.get("start_date"),
+                )
+
+    def fetchone(self):
+        return self._fetch_one
+
+    def fetchall(self):
+        return self._fetch_all
+
+
+class TestPlanFundAndFullPrefs:
+    def test_save_full_plan_config_and_set_active(self, monkeypatch):
+        """POST /config 保存完整计划参数并设当前默认基金（set_active=True）。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn()
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+
+        r = client.post("/api/funds/dca/plan/config", json={
+            "code": "110030", "method": "pl_ladder", "tp": 0.25,
+            "base": 2000, "buy_day": 15, "start": "2026-11-15",
+            "set_active": True,
+        })
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "up"
+        assert body["code"] == "110030"
+        assert body["active_code"] == "110030"
+        assert body["method"] == "pl_ladder"
+        assert body["tp"] == pytest.approx(0.25)
+        assert body["base"] == pytest.approx(2000.0)
+        assert body["buy_day"] == 15
+        assert body["start"] == "2026-11-15"
+        assert store.settings.get("dca_plan_active_code") == "110030"
+        sqls = "\n".join(s for s, _ in store.executed)
+        assert "ADD COLUMN IF NOT EXISTS method" in sqls
+        assert "ADD COLUMN IF NOT EXISTS base" in sqls
+        assert "ADD COLUMN IF NOT EXISTS buy_day" in sqls
+        assert "ADD COLUMN IF NOT EXISTS start_date" in sqls
+
+    def test_partial_config_preserves_existing_fields(self, monkeypatch):
+        """只传 {code, tp} 局部更新止盈点时，不覆盖该基金已存的其他计划参数。"""
+        import datetime as dt
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn(prefs={
+            "110030": {"tp": 0.25, "method": "pl_ladder", "base": 2000.0,
+                       "buy_day": 15, "start_date": dt.date(2026, 11, 15)},
+        })
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+
+        r = client.post("/api/funds/dca/plan/config",
+                        json={"code": "110030", "tp": 0.30})
+        assert r.status_code == 200
+        assert store.prefs["110030"]["tp"] == pytest.approx(0.30)
+        assert store.prefs["110030"]["method"] == "pl_ladder"
+        assert store.prefs["110030"]["base"] == pytest.approx(2000.0)
+        assert store.prefs["110030"]["buy_day"] == 15
+        assert store.prefs["110030"]["start_date"] == dt.date(2026, 11, 15)
+        sqls = "\n".join(s for s, _ in store.executed)
+        assert "COALESCE(EXCLUDED.method" in sqls
+
+    def test_config_rejects_unknown_fund_when_set_active(self, monkeypatch):
+        """set_active=True 但基金不在 fund_basic 中 → 400 拒绝，避免切到坏代码。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn(valid_codes={"000311"})
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+
+        r = client.post("/api/funds/dca/plan/config",
+                        json={"code": "999999", "tp": 0.2, "set_active": True})
+        assert r.status_code == 400
+        assert "999999" in r.json()["detail"]
+
+    def test_config_extended_validations(self):
+        """新增参数校验：非法 method / base / buy_day / start / 空改动均 400。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        client = TestClient(app)
+        for body in (
+            {"code": "000311", "tp": 0.2, "method": "nope"},
+            {"code": "000311", "tp": 0.2, "base": 50},
+            {"code": "000311", "tp": 0.2, "base": 2_000_000},
+            {"code": "000311", "tp": 0.2, "base": True},
+            {"code": "000311", "tp": 0.2, "buy_day": 0},
+            {"code": "000311", "tp": 0.2, "buy_day": 29},
+            {"code": "000311", "tp": 0.2, "buy_day": True},
+            {"code": "000311", "tp": 0.2, "start": "2026-99-99"},
+            {"code": "000311"},
+        ):
+            r = client.post("/api/funds/dca/plan/config", json=body)
+            assert r.status_code == 400, (body, r.status_code)
+
+    def test_fetch_uses_active_code_and_saved_full_prefs(self, monkeypatch):
+        """全部参数省略时：从 app_settings 读激活基金 + 从 fund_dca_plan_prefs
+        读该基金完整配置；显式传参时优先 URL 覆盖且不改库值。"""
+        import datetime as dt
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn(
+            prefs={
+                "110030": {"tp": 0.25, "method": "pl_ladder", "base": 2000.0,
+                           "buy_day": 15, "start_date": dt.date(2024, 1, 15)},
+            },
+            settings={"dca_plan_active_code": "110030"},
+        )
+        nav_110030 = _nav_frame(np.full(100, 0.001), code="110030")
+        nav_000311 = _nav_frame(np.full(100, 0.001), code="000311")
+        basic = pd.DataFrame(
+            {"name": ["易方达沪深300量化增强A", "景顺长城沪深300指数增强A"],
+             "fund_type": ["指数型-股票", "指数型-股票"],
+             "delisted": [False, False]},
+            index=pd.Index(["110030", "000311"], name="code"))
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        monkeypatch.setattr(dp, "_load_basic", lambda conn, codes: basic.loc[
+            [c for c in codes if c in basic.index]])
+        monkeypatch.setattr(
+            dp, "_load_nav",
+            lambda conn, codes: nav_110030 if codes[0] == "110030" else nav_000311)
+
+        out = dp.fetch_dca_plan("dsn", None)
+        assert out["status"] == "up"
+        assert out["fund"]["code"] == "110030"
+        assert out["active_code"] == "110030"
+        assert out["plan"]["method"] == "pl_ladder"
+        assert out["plan"]["tp"] == pytest.approx(0.25)
+        assert out["plan"]["base"] == pytest.approx(2000.0)
+        assert out["plan"]["buy_day"] == 15
+        assert out["plan"]["start"] == "2024-01-15"
+        assert out["saved_prefs"]["base"] == pytest.approx(2000.0)
+
+        # URL 显式覆盖 code 与 buy_day：不改库内 active_code
+        out2 = dp.fetch_dca_plan("dsn", "000311", buy_day=20)
+        assert out2["fund"]["code"] == "000311"
+        assert out2["plan"]["buy_day"] == 20
+        assert out2["active_code"] == "110030"
+
+    def test_route_accepts_day_alias_and_empty_code(self, monkeypatch):
+        """GET /api/funds/dca/plan 省略 code 不报 422，且兼容前端传 ?day=15。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        captured = {}
+        def fake_fetch(dsn, code, **kw):
+            captured["code"] = code
+            captured.update(kw)
+            return {"status": "down", "detail": "stub"}
+
+        monkeypatch.setattr(dp, "fetch_dca_plan", fake_fetch)
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        client = TestClient(app)
+        r = client.get("/api/funds/dca/plan", params={"day": "15"})
+        assert r.status_code == 200
+        assert captured["code"] is None
+        assert captured["buy_day"] == 15
+
+
+

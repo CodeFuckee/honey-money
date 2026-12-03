@@ -116,12 +116,12 @@ function buildQuery() {
     if (dcaSort.value !== 'full_xirr') q.set('sort', dcaSort.value)
     if (dcaOrder.value !== 'desc') q.set('order', dcaOrder.value)
   } else if (nav === 'dcaPlan') {
-    if (dcaPlanCode.value !== '000311') q.set('code', dcaPlanCode.value)
-    if (dcaPlanMethod.value !== 'dd_ladder') q.set('method', dcaPlanMethod.value)
-    if (dcaPlanTpFromUrl.value && dcaPlanTp.value !== 0.20) q.set('tp', dcaPlanTp.value)
-    if (dcaPlanBase.value !== 1000) q.set('base', dcaPlanBase.value)
-    if (dcaPlanDay.value !== 10) q.set('day', dcaPlanDay.value)
-    if (dcaPlanStart.value !== '2026-12-02') q.set('start', dcaPlanStart.value)
+    if (dcaPlanOverrides.value.code && dcaPlanCode.value !== '000311') q.set('code', dcaPlanCode.value)
+    if (dcaPlanOverrides.value.method && dcaPlanMethod.value !== 'dd_ladder') q.set('method', dcaPlanMethod.value)
+    if (dcaPlanOverrides.value.tp && dcaPlanTp.value !== 0.20) q.set('tp', dcaPlanTp.value)
+    if (dcaPlanOverrides.value.base && dcaPlanBase.value !== 1000) q.set('base', dcaPlanBase.value)
+    if (dcaPlanOverrides.value.day && dcaPlanDay.value !== 10) q.set('day', dcaPlanDay.value)
+    if (dcaPlanOverrides.value.start && dcaPlanStart.value !== '2026-12-02') q.set('start', dcaPlanStart.value)
   } else if (nav === 'crises') {
     if (crisesKey.value) q.set('c', crisesKey.value)
   }
@@ -142,7 +142,10 @@ function scheduleSync() {
 }
 
 function setNav(nav) {
-  if (nav === 'dcaPlan') dcaPlanTpFromUrl.value = false
+  if (nav === 'dcaPlan') {
+    dcaPlanOverrides.value = { code: false, method: false, tp: false,
+                               base: false, day: false, start: false }
+  }
   activeNav.value = nav
   sidebarOpen.value = false   // 移动端抽屉：选中即收起
   if (!STATIC_MODE) {
@@ -255,28 +258,44 @@ function applyUrl() {
     if (['asc', 'desc'].includes(q.get('order'))) dcaOrder.value = q.get('order')
     loadDca()
   }
-  // 定投计划（三十五轮）：起始日 + 每月 buy_day 号 + 方式/止盈线/基数
-  if (NAV_BY_PATH[u.pathname] === 'dcaPlan' &&
-      (q.get('code') != null || q.get('method') != null || q.get('tp') != null
-       || q.get('base') != null || q.get('day') != null || q.get('start') != null)) {
-    if (/^\d{6}$/.test(q.get('code') || '')) dcaPlanCode.value = q.get('code')
-    if (q.get('method') != null && DCA_MODE_OPTIONS.some(o => o.key === q.get('method')))
+  // 定投计划（三十五~四十一轮）：默认读服务端激活基金与落库配置；
+  // URL 显式传参时优先覆写对应字段（不覆写库值）
+  if (NAV_BY_PATH[u.pathname] === 'dcaPlan') {
+    const ov = { code: false, method: false, tp: false,
+                 base: false, day: false, start: false }
+    if (/^\d{6}$/.test(q.get('code') || '')) {
+      dcaPlanCode.value = q.get('code')
+      ov.code = true
+    }
+    if (q.get('method') != null && DCA_MODE_OPTIONS.some(o => o.key === q.get('method'))) {
       dcaPlanMethod.value = q.get('method')
+      ov.method = true
+    }
     if (q.get('tp') != null) {
       const v = parseFloat(q.get('tp'))
       if (DCA_TP_OPTIONS.includes(v)) {
         dcaPlanTp.value = v
-        dcaPlanTpFromUrl.value = true
+        ov.tp = true
       }
-    } else {
-      dcaPlanTpFromUrl.value = false
     }
     const baseN = parseInt(q.get('base'), 10)
-    if (Number.isFinite(baseN) && baseN >= 100 && baseN <= 1000000) dcaPlanBase.value = baseN
+    if (Number.isFinite(baseN) && baseN >= 100 && baseN <= 1000000) {
+      _hydratingDcaPlan = true
+      dcaPlanBase.value = baseN
+      _hydratingDcaPlan = false
+      ov.base = true
+    }
     const dayN = parseInt(q.get('day'), 10)
-    if (Number.isFinite(dayN) && dayN >= 1 && dayN <= 28) dcaPlanDay.value = dayN
-    if (/^\d{4}-\d{2}-\d{2}$/.test(q.get('start') || '')) dcaPlanStart.value = q.get('start')
-    loadDcaPlan()
+    if (Number.isFinite(dayN) && dayN >= 1 && dayN <= 28) {
+      dcaPlanDay.value = dayN
+      ov.day = true
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(q.get('start') || '')) {
+      dcaPlanStart.value = q.get('start')
+      ov.start = true
+    }
+    dcaPlanOverrides.value = ov
+    if (Object.values(ov).some(Boolean)) loadDcaPlan()
   }
   // 金融危机史：?c= 深链接指定危机（合法性在 loadMarketCrises 内校验回落）
   if (NAV_BY_PATH[u.pathname] === 'crises' && q.get('c'))
@@ -1519,35 +1538,64 @@ const dcaPlan = ref({ status: 'idle', body: null })
 const dcaPlanCode = ref('000311')          // 景顺长城沪深300指数增强A
 const dcaPlanMethod = ref('dd_ladder')     // 回撤加码
 const dcaPlanTp = ref(0.20)                // 止盈线（默认 20%，支持页头修改落库）
-const dcaPlanTpFromUrl = ref(false)        // URL 显式 ?tp= 时优先 URL 不覆写落库值
+const dcaPlanOverrides = ref({ code: false, method: false, tp: false,
+                               base: false, day: false, start: false })
 const dcaPlanTpSaving = ref(false)
 const dcaPlanBase = ref(1000)              // 每期基础金额（元）
 const dcaPlanDay = ref(10)                 // 每月扣款日
 const dcaPlanStart = ref('2026-12-02')     // 计划起始日（今天第 1 期）
+let _hydratingDcaPlan = false
 // 基础金额改动防抖 400ms 重查（与定投页年限/规模输入同款交互；清空不触发，
 // InputNumber 合法值 100~100万由 :min/:max 与后端钳制双保险）
 let _dcaPlanBaseTimer = null
 watch(dcaPlanBase, (v) => {
-  if (v == null) return
+  if (_hydratingDcaPlan || v == null) return
+  dcaPlanOverrides.value.base = true
+  scheduleSync()
   clearTimeout(_dcaPlanBaseTimer)
-  _dcaPlanBaseTimer = setTimeout(() => loadDcaPlan(), 400)
+  _dcaPlanBaseTimer = setTimeout(() => {
+    if (v >= 100 && v <= 1000000) {
+      fetch('/api/funds/dca/plan/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: dcaPlanCode.value, base: v }),
+      }).catch(() => {})
+    }
+    loadDcaPlan()
+  }, 400)
 })
 async function loadDcaPlan() {
   if (STATIC_MODE) return
   dcaPlan.value = { status: 'loading', body: null }
   try {
-    const tpPart = dcaPlanTpFromUrl.value ? `&tp=${dcaPlanTp.value}` : ''
-    const r = await fetch(`/api/funds/dca/plan?code=${dcaPlanCode.value}`
-      + `&method=${dcaPlanMethod.value}${tpPart}`
-      + `&base=${dcaPlanBase.value}&day=${dcaPlanDay.value}`
-      + `&start=${dcaPlanStart.value}`)
+    const ov = dcaPlanOverrides.value
+    const qs = new URLSearchParams()
+    if (ov.code) qs.set('code', dcaPlanCode.value)
+    if (ov.method) qs.set('method', dcaPlanMethod.value)
+    if (ov.tp) qs.set('tp', dcaPlanTp.value)
+    if (ov.base) qs.set('base', dcaPlanBase.value)
+    if (ov.day) qs.set('day', dcaPlanDay.value)
+    if (ov.start) qs.set('start', dcaPlanStart.value)
+    const qstr = qs.toString()
+    const r = await fetch(`/api/funds/dca/plan${qstr ? '?' + qstr : ''}`)
     const body = await apiJson(r)
-    if (body.status === 'up' && body.plan?.tp != null
-        && DCA_TP_OPTIONS.includes(body.plan.tp)) {
-      dcaPlanTp.value = body.plan.tp
+    if (body.status === 'up') {
+      _hydratingDcaPlan = true
+      if (!ov.code && body.fund?.code) dcaPlanCode.value = body.fund.code
+      if (!ov.method && body.plan?.method
+          && DCA_MODE_OPTIONS.some(o => o.key === body.plan.method))
+        dcaPlanMethod.value = body.plan.method
+      if (!ov.tp && body.plan?.tp != null && DCA_TP_OPTIONS.includes(body.plan.tp))
+        dcaPlanTp.value = body.plan.tp
+      if (!ov.base && body.plan?.base != null)
+        dcaPlanBase.value = Math.round(body.plan.base)
+      if (!ov.day && body.plan?.buy_day != null) dcaPlanDay.value = body.plan.buy_day
+      if (!ov.start && body.plan?.start) dcaPlanStart.value = body.plan.start
+      await nextTick()
+      _hydratingDcaPlan = false
     }
     dcaPlan.value = { status: 'up', body }
   } catch (e) {
+    _hydratingDcaPlan = false
     dcaPlan.value = { status: 'down', detail: apiErrMsg(e), body: null }
   }
 }
@@ -1564,7 +1612,7 @@ async function onChangeDcaPlanTp(e) {
     })
     const body = await apiJson(r)
     if (body.status !== 'up') throw new Error(body.detail || `HTTP ${r.status}`)
-    dcaPlanTpFromUrl.value = false
+    dcaPlanOverrides.value.tp = false
     scheduleSync()
     await loadDcaPlan()
     dcaPlanBtOk.value = true
@@ -1575,6 +1623,124 @@ async function onChangeDcaPlanTp(e) {
     dcaPlanBtNote.value = `保存止盈点失败：${apiErrMsg(err)}`
   } finally {
     dcaPlanTpSaving.value = false
+  }
+}
+// 定投计划设置弹窗（四十一轮：搜索切换基金 + 完整计划参数按基金持久化）
+const dcaCfgVisible = ref(false)
+const dcaCfgCode = ref('000311')
+const dcaCfgFundName = ref('')
+const dcaCfgFundQ = ref('')
+const dcaCfgFundHits = ref([])
+const dcaCfgFundLoading = ref(false)
+const dcaCfgFundSearched = ref(false)
+const dcaCfgMethod = ref('dd_ladder')
+const dcaCfgTp = ref(0.20)
+const dcaCfgBase = ref(1000)
+const dcaCfgDay = ref(10)
+const dcaCfgStart = ref('2026-12-02')
+const dcaCfgErr = ref('')
+const dcaCfgSaving = ref(false)
+let _dcaCfgSearchTimer = null
+function openDcaPlanConfig() {
+  dcaCfgCode.value = dcaPlanCode.value
+  dcaCfgFundName.value = dcaPlan.value.body?.fund?.name || ''
+  dcaCfgFundQ.value = ''
+  dcaCfgFundHits.value = []
+  dcaCfgFundSearched.value = false
+  dcaCfgMethod.value = dcaPlanMethod.value
+  dcaCfgTp.value = dcaPlanTp.value
+  dcaCfgBase.value = dcaPlanBase.value
+  dcaCfgDay.value = dcaPlanDay.value
+  dcaCfgStart.value = dcaPlanStart.value
+  dcaCfgErr.value = ''
+  dcaCfgVisible.value = true
+}
+function onDcaCfgFundSearch() {
+  clearTimeout(_dcaCfgSearchTimer)
+  const q = dcaCfgFundQ.value.trim()
+  if (!q) {
+    dcaCfgFundHits.value = []
+    dcaCfgFundSearched.value = false
+    dcaCfgFundLoading.value = false
+    return
+  }
+  dcaCfgFundLoading.value = true
+  dcaCfgFundSearched.value = false
+  _dcaCfgSearchTimer = setTimeout(async () => {
+    try {
+      const r = await fetch(`/api/funds?q=${encodeURIComponent(q)}&show_qdii=1&limit=10`)
+      const body = await apiJson(r)
+      dcaCfgFundHits.value = body.status === 'up' ? (body.funds || []) : []
+    } catch {
+      dcaCfgFundHits.value = []
+    } finally {
+      dcaCfgFundLoading.value = false
+      dcaCfgFundSearched.value = true
+    }
+  }, 220)
+}
+function pickDcaCfgFund(f) {
+  dcaCfgCode.value = f.code
+  dcaCfgFundName.value = f.name || ''
+  dcaCfgFundQ.value = ''
+  dcaCfgFundHits.value = []
+  dcaCfgFundSearched.value = false
+  dcaCfgErr.value = ''
+}
+async function saveDcaPlanConfig() {
+  if (dcaCfgSaving.value) return
+  const code = String(dcaCfgCode.value || '').trim()
+  const base = Number(dcaCfgBase.value)
+  const day = Number(dcaCfgDay.value)
+  const start = String(dcaCfgStart.value || '').trim()
+  if (!/^\d{6}$/.test(code)) {
+    dcaCfgErr.value = '请先搜索并选择一只 6 位代码的基金'
+    return
+  }
+  if (!DCA_MODE_OPTIONS.some(o => o.key === dcaCfgMethod.value)) {
+    dcaCfgErr.value = '请选择有效的定投方式'
+    return
+  }
+  if (!DCA_TP_OPTIONS.includes(Number(dcaCfgTp.value))) {
+    dcaCfgErr.value = '请选择有效的止盈点'
+    return
+  }
+  if (!Number.isFinite(base) || base < 100 || base > 1000000) {
+    dcaCfgErr.value = '每期基础金额须在 100 ~ 1,000,000 元之间'
+    return
+  }
+  if (!Number.isInteger(day) || day < 1 || day > 28) {
+    dcaCfgErr.value = '每月扣款日须为 1 ~ 28 之间的整数'
+    return
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) {
+    dcaCfgErr.value = '请选择有效的计划起始日'
+    return
+  }
+  dcaCfgErr.value = ''
+  dcaCfgSaving.value = true
+  try {
+    const r = await fetch('/api/funds/dca/plan/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code, method: dcaCfgMethod.value, tp: Number(dcaCfgTp.value),
+        base, buy_day: day, start, set_active: true,
+      }),
+    })
+    const body = await apiJson(r)
+    if (body.status !== 'up') throw new Error(body.detail || `HTTP ${r.status}`)
+    dcaCfgVisible.value = false
+    dcaPlanOverrides.value = { code: false, method: false, tp: false,
+                               base: false, day: false, start: false }
+    scheduleSync()
+    await loadDcaPlan()
+    dcaPlanBtOk.value = true
+    const label = dcaCfgFundName.value ? `${code} ${dcaCfgFundName.value}` : code
+    dcaPlanBtNote.value = `已保存定投计划：${label}（${dcaModeLabelOf(dcaCfgMethod.value)} · 止盈 ${pct0(Number(dcaCfgTp.value))}）`
+  } catch (err) {
+    dcaCfgErr.value = apiErrMsg(err)
+  } finally {
+    dcaCfgSaving.value = false
   }
 }
 // 运行回测（三十六轮）：单基金 × 计划方式 × 计划止盈线立即回测落库
@@ -4833,10 +4999,12 @@ watch(
           <template v-else-if="activeNav === 'dcaPlan'">
             <div class="toolbar">
               <div>
-                <h2 class="h1">我的定投计划<span class="dc-hint" style="margin-left: 8px">{{ dcaModeLabelOf(dcaPlanMethod) }} · 每月 {{ dcaPlanDay }} 号 · {{ dcaPlanStart }} 起投</span></h2>
-                <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 止盈点（自动落库保存）与基础金额可在页头直接修改，其余参数可用 URL 调整（code / method / day / start）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
+                <h2 class="h1">我的定投计划<span class="dc-hint" style="margin-left: 8px">{{ dcaPlan.body?.fund ? `${dcaPlan.body.fund.code} ${dcaPlan.body.fund.name}` : dcaPlanCode }} · {{ dcaModeLabelOf(dcaPlanMethod) }} · 每月 {{ dcaPlanDay }} 号 · {{ dcaPlanStart }} 起投</span></h2>
+                <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 可点「设置计划」切换定投基金并保存完整计划参数（均自动落库记住）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
               </div>
               <div class="toolbar-right">
+                <button class="src-seg-btn" title="切换定投基金并保存方式、止盈点、基础金额、扣款日与起始日"
+                  @click="openDcaPlanConfig">设置计划</button>
                 <span class="age-wrap" title="当前轮持仓浮盈率达到该止盈点时全仓止盈并开启新一轮（自动落库保存，下次打开仍记住）">
                   <span class="age-suffix">止盈点</span>
                   <select id="dca-plan-tp" aria-label="止盈点" class="plan-tp-select"
@@ -5029,6 +5197,74 @@ watch(
                     @click="dcaManualVisible = false">取消</button>
                   <button class="src-seg-btn" :disabled="dcaManualSaving"
                     @click="submitDcaManualBuy">{{ dcaManualSaving ? '提交中…' : '确定添加' }}</button>
+                </div>
+              </Dialog>
+
+              <!-- 定投计划设置弹窗（四十一轮：搜索切基金 + 完整计划参数持久化） -->
+              <Dialog v-model:visible="dcaCfgVisible" modal header="定投计划设置"
+                :style="{ width: '480px' }">
+                <div class="manual-form-row">
+                  <label for="dca-cfg-fund-q">定投基金（当前已选：<span class="mono">{{ dcaCfgCode }}</span> {{ dcaCfgFundName }}）</label>
+                  <input id="dca-cfg-fund-q" type="text" v-model="dcaCfgFundQ"
+                    aria-label="搜索基金" placeholder="输入 6 位代码或基金名称关键词搜索（如 000311 / 沪深300）"
+                    class="manual-input" @input="onDcaCfgFundSearch" />
+                  <div v-if="dcaCfgFundQ.trim()" class="fund-pick-list">
+                    <div v-if="dcaCfgFundLoading" class="fund-pick-empty">搜索中…</div>
+                    <button v-else-if="dcaCfgFundHits.length" type="button"
+                      v-for="f in dcaCfgFundHits" :key="f.code" class="fund-pick-item"
+                      @click="pickDcaCfgFund(f)">
+                      <span class="mono">{{ f.code }}</span>
+                      <span class="fund-pick-name">{{ f.name }}</span>
+                      <span class="fund-pick-type">{{ f.fund_type || '' }}</span>
+                    </button>
+                    <div v-else-if="dcaCfgFundSearched" class="fund-pick-empty">未找到匹配基金</div>
+                  </div>
+                </div>
+                <div class="cfg-two-col">
+                  <div class="manual-form-row">
+                    <label for="dca-cfg-method">定投方式</label>
+                    <select id="dca-cfg-method" aria-label="定投方式"
+                      v-model="dcaCfgMethod" class="manual-input">
+                      <option v-for="m in DCA_MODE_OPTIONS" :key="m.key" :value="m.key">{{ m.label }}</option>
+                    </select>
+                  </div>
+                  <div class="manual-form-row">
+                    <label for="dca-cfg-tp">止盈点</label>
+                    <select id="dca-cfg-tp" aria-label="计划止盈点"
+                      v-model.number="dcaCfgTp" class="manual-input">
+                      <option v-for="t in DCA_TP_OPTIONS" :key="t" :value="t">{{ Math.round(t * 100) }}%</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="cfg-two-col">
+                  <div class="manual-form-row">
+                    <label for="dca-cfg-base">每期基础金额（元）</label>
+                    <InputNumber v-model="dcaCfgBase" :min="0" :max="1000000"
+                      :useGrouping="false" size="small" inputId="dca-cfg-base"
+                      aria-label="计划基础金额" style="width: 100%" />
+                  </div>
+                  <div class="manual-form-row">
+                    <label for="dca-cfg-day">每月扣款日（1~28 号）</label>
+                    <InputNumber v-model="dcaCfgDay" :min="1" :max="28"
+                      :useGrouping="false" size="small" inputId="dca-cfg-day"
+                      aria-label="每月扣款日" style="width: 100%" />
+                  </div>
+                </div>
+                <div class="manual-form-row">
+                  <label for="dca-cfg-start">计划起始日</label>
+                  <input id="dca-cfg-start" type="date" v-model="dcaCfgStart"
+                    aria-label="计划起始日" class="manual-input" />
+                </div>
+                <p class="note" style="margin: 4px 0 0">
+                  保存后将切换为当前默认定投基金，并按基金记住上述全部参数；切回其他已配置过的基金时，原有参数与手动买入记录均保留。
+                </p>
+                <p class="note" v-if="dcaCfgErr" role="alert"
+                  style="color: #da1e28; margin: 8px 0 0">{{ dcaCfgErr }}</p>
+                <div class="manual-dialog-actions">
+                  <button class="detail-btn" :disabled="dcaCfgSaving"
+                    @click="dcaCfgVisible = false">取消</button>
+                  <button class="src-seg-btn" :disabled="dcaCfgSaving"
+                    @click="saveDcaPlanConfig">{{ dcaCfgSaving ? '保存中…' : '保存并生效' }}</button>
                 </div>
               </Dialog>
 
@@ -6705,6 +6941,22 @@ body {
   border: 1px solid var(--btn-border-color); border-radius: 4px;
   background: var(--bg-1, #fff); color: var(--fg-1); cursor: pointer;
 }
+.cfg-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fund-pick-list {
+  margin-top: 4px; border: 1px solid var(--btn-border-color); border-radius: 4px;
+  max-height: 200px; overflow-y: auto; background: var(--bg-1, #fff);
+}
+.fund-pick-item {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+  border: 0; border-bottom: 1px solid var(--border-1, #edf0f5);
+  background: transparent; text-align: left; font: inherit; font-size: 12px;
+  color: var(--fg-1); cursor: pointer;
+}
+.fund-pick-item:last-child { border-bottom: 0; }
+.fund-pick-item:hover { background: #eef4fc; }
+.fund-pick-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fund-pick-type { font-size: 11px; color: var(--fg-3); white-space: nowrap; }
+.fund-pick-empty { padding: 10px; font-size: 12px; color: var(--fg-3); text-align: center; }
 .browse-pager {
   display: flex; align-items: center; justify-content: center; gap: 18px;
   margin-top: 16px; font-size: 12px; color: var(--fg-2);

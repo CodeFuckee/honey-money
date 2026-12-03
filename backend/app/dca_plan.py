@@ -25,7 +25,7 @@ import pandas as pd
 import psycopg
 from fastapi import HTTPException
 
-from . import config, dca_store
+from . import config, dca_store, settings_store
 from .dca_api import _parse_method, _parse_tp, _safe
 from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
                            TP_THRESHOLDS,
@@ -34,6 +34,12 @@ from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
                            simulate)
 
 _PLAN_FEE = "disc"   # A 类申购一折：个人定投的实际成交口径
+_DEFAULT_PLAN_CODE = "000311"
+_DEFAULT_PLAN_METHOD = "dd_ladder"
+_DEFAULT_PLAN_BASE = 1000.0
+_DEFAULT_PLAN_DAY = 10
+_DEFAULT_PLAN_START = "2026-12-02"
+_ACTIVE_CODE_KEY = "dca_plan_active_code"
 
 # 手动删除的买入期次（2026-12-02 三十七轮）：「这一期没买」的事实标记，
 # 与方式/止盈线无关（没买就是没买）；计划重放时跳过该期并消耗当月。
@@ -76,18 +82,39 @@ def _ensure_manual_table(conn):
 
 
 def _ensure_prefs_table(conn):
-    """幂等建止盈点偏好表（首次使用时调用）。"""
+    """幂等建计划偏好表并补列（首次使用时调用）。"""
     with conn.cursor() as cur:
         cur.execute(_PREFS_DDL)
 
 
-def _load_saved_tp(conn, code: str) -> float | None:
-    """该基金已保存的止盈点（无记录 None）。"""
+def _load_prefs(conn, code: str) -> dict | None:
+    """读取该基金已保存的计划偏好（无记录 None；兼容单列旧桩）。"""
     with conn.cursor() as cur:
-        cur.execute("SELECT tp FROM fund_dca_plan_prefs WHERE code = %s",
-                    (code,))
+        cur.execute(
+            "SELECT tp, method, base, buy_day, start_date "
+            "FROM fund_dca_plan_prefs WHERE code = %s",
+            (code,))
         row = cur.fetchone()
-        return float(row[0]) if row else None
+    if not row:
+        return None
+    tp_v = float(row[0]) if row[0] is not None else None
+    method_v = (str(row[1]).strip().lower()
+                if len(row) > 1 and row[1] else None)
+    base_v = float(row[2]) if len(row) > 2 and row[2] is not None else None
+    day_v = int(row[3]) if len(row) > 3 and row[3] is not None else None
+    start_raw = row[4] if len(row) > 4 else None
+    start_v = (start_raw.isoformat() if hasattr(start_raw, "isoformat")
+               else (str(start_raw)[:10] if start_raw else None))
+    return {"tp": tp_v, "method": method_v, "base": base_v,
+            "buy_day": day_v, "start": start_v}
+
+
+def _load_active_code(conn) -> str:
+    """读取当前默认定投基金代码（app_settings 缺省回落 000311）。"""
+    settings_store.ensure_settings_schema(conn)
+    raw = settings_store.get_setting(conn, _ACTIVE_CODE_KEY)
+    code = str(raw or "").strip()
+    return code if re.fullmatch(r"\d{6}", code) else _DEFAULT_PLAN_CODE
 
 
 def _load_deleted(conn, code: str) -> list[str]:
@@ -111,14 +138,24 @@ def _load_manual(conn, code: str) -> list[dict]:
                 for r in cur.fetchall()]
 
 
-# 止盈点偏好表（2026-12-03 四十轮）：用户在该基金定投计划上保存的止盈线
-# （TP_THRESHOLDS 八档白名单内）——直接从侧栏打开计划页时自动恢复上次设置。
+# 计划偏好表（2026-12-03 四十~四十一轮）：按基金 code 保存止盈线与
+# 定投方式/基础金额/扣款日/起始日（幂等补列，兼容四十轮仅含 tp 的存量表）；
+# 当前默认激活基金代码存于 app_settings['dca_plan_active_code']。
 _PREFS_DDL = """
 CREATE TABLE IF NOT EXISTS fund_dca_plan_prefs (
   code       VARCHAR(10) PRIMARY KEY,
-  tp         DOUBLE PRECISION NOT NULL,
+  tp         DOUBLE PRECISION,
+  method     VARCHAR(24),
+  base       DOUBLE PRECISION,
+  buy_day    INTEGER,
+  start_date DATE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE fund_dca_plan_prefs ALTER COLUMN tp DROP NOT NULL;
+ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS method VARCHAR(24);
+ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS base DOUBLE PRECISION;
+ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS buy_day INTEGER;
+ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS start_date DATE;
 """
 
 # 历史模拟参考行（三十七轮补「止盈轮均月投入」）：轮次表该基金同方法同
@@ -303,52 +340,59 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
     }
 
 
-def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
-                   tp: float | None = None, base: float = 1000.0,
-                   buy_day: int = 10, start: str | None = None) -> dict:
+def fetch_dca_plan(dsn: str, code: str | None = None, *,
+                   method: str | None = None,
+                   tp: float | None = None,
+                   base: float | None = None,
+                   buy_day: int | None = None,
+                   start: str | None = None) -> dict:
     """单基金定投计划状态（个人指导页数据源）。
 
-    参数：code 六位基金代码；method 白名单（DCA_METHODS，缺省 dd_ladder
-    回撤加码）；tp 白名单止盈线（None 时优先读取 fund_dca_plan_prefs
-    已保存偏好，无记录回落 0.20；显式传入时优先 URL 覆写）；base 每期
-    现金基数（100~100万，缺省 1000）；buy_day 每月扣款日（1~28，
-    缺省 10）；start 计划起始日（ISO 日期串，缺省今天·东八区）。
-    费率口径 disc（A 类一折）。
+    参数均可省略（None/空串）：code 缺省读 app_settings['dca_plan_active_code']
+    （无记录回落 000311）；其余每项按「显式传参 > fund_dca_plan_prefs
+    落库值 > 默认值」解析。费率口径 disc（A 类一折）。
 
     响应（status=up）：fund/window/plan/state/pending_buy/next_buy_date/
-    buys/tps/deleted_buys/manual_buys/saved_tp + reference（该基金同方法
-    同止盈线的全史回测快照行，来自 fund_dca_tp_result，缺行或锁超时 null
-    ——绝不阻塞计划主状态）。降级契约同族：PG 不可达/无基金数据 → 200 down。
+    buys/tps/deleted_buys/manual_buys/saved_tp/saved_prefs/active_code +
+    reference（该基金同方法同止盈线的全史回测快照行，缺行或锁超时 null）。
+    降级契约同族：PG 不可达/无基金数据 → 200 status=down。
     """
-    method_val = _parse_method(method)
+    explicit_code = str(code).strip() if code is not None and str(code).strip() else None
+    explicit_method = (_parse_method(method)
+                       if method is not None and str(method).strip() else None)
     explicit_tp = _parse_tp(tp) if tp is not None else None
-    try:
-        base_val = float(base)
-    except (TypeError, ValueError):
-        base_val = 1000.0
-    base_val = min(max(base_val, 100.0), 1_000_000.0)
-    try:
-        buy_day_val = int(buy_day)
-    except (TypeError, ValueError):
-        buy_day_val = 10
-    buy_day_val = min(max(buy_day_val, 1), 28)
-    if not start:
-        start = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
-    try:
-        start_val = str(dt.date.fromisoformat(str(start)))
-    except (TypeError, ValueError):
-        start_val = str(dt.datetime.now(dt.timezone(
-            dt.timedelta(hours=8))).date())
-    code_val = str(code or "").strip()
+    explicit_base = None
+    if base is not None and str(base).strip() != "":
+        try:
+            explicit_base = min(max(float(base), 100.0), 1_000_000.0)
+        except (TypeError, ValueError):
+            explicit_base = _DEFAULT_PLAN_BASE
+    explicit_day = None
+    if buy_day is not None and str(buy_day).strip() != "":
+        try:
+            explicit_day = min(max(int(buy_day), 1), 28)
+        except (TypeError, ValueError):
+            explicit_day = _DEFAULT_PLAN_DAY
+    explicit_start = None
+    if start is not None and str(start).strip() != "":
+        try:
+            explicit_start = str(dt.date.fromisoformat(str(start).strip()))
+        except (TypeError, ValueError):
+            explicit_start = None
+
+    today_cst = str(dt.datetime.now(dt.timezone(
+        dt.timedelta(hours=8))).date())
 
     def run():
         with psycopg.connect(dsn, connect_timeout=3) as conn:
             _ensure_deleted_table(conn)
             _ensure_manual_table(conn)
             _ensure_prefs_table(conn)
+            active_code = _load_active_code(conn)
+            code_val = explicit_code if explicit_code is not None else active_code
             deleted = _load_deleted(conn, code_val)
             manual = _load_manual(conn, code_val)
-            saved_tp_raw = _load_saved_tp(conn, code_val)
+            prefs = _load_prefs(conn, code_val)
             basic = _load_basic(conn, [code_val])
             if code_val not in basic.index:
                 return {"status": "down",
@@ -357,25 +401,47 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
         if len(nav) < 2:
             return {"status": "down",
                     "detail": f"基金 {code_val} 净值数据不足"}
-        saved_tp = (_parse_tp(saved_tp_raw)
-                    if saved_tp_raw is not None else None)
+        saved_tp = (_parse_tp(prefs["tp"])
+                    if prefs and prefs.get("tp") is not None else None)
+        eff_method = (explicit_method if explicit_method is not None
+                      else (prefs["method"]
+                            if prefs and prefs.get("method") in DCA_METHODS
+                            else _DEFAULT_PLAN_METHOD))
         eff_tp = (explicit_tp if explicit_tp is not None
                   else (saved_tp if saved_tp is not None else TAKE_PROFIT))
+        eff_base = (explicit_base if explicit_base is not None
+                    else (min(max(float(prefs["base"]), 100.0), 1_000_000.0)
+                          if prefs and prefs.get("base") is not None
+                          else _DEFAULT_PLAN_BASE))
+        eff_day = (explicit_day if explicit_day is not None
+                   else (min(max(int(prefs["buy_day"]), 1), 28)
+                         if prefs and prefs.get("buy_day") is not None
+                         else _DEFAULT_PLAN_DAY))
+        eff_start = (explicit_start if explicit_start is not None
+                     else (prefs["start"]
+                           if prefs and prefs.get("start")
+                           else (_DEFAULT_PLAN_START
+                                 if code_val == _DEFAULT_PLAN_CODE
+                                 else today_cst)))
         row = basic.loc[code_val]
         out = build_plan(nav, row["name"], row["fund_type"],
-                         method=method_val, tp=eff_tp, base=base_val,
-                         buy_day=buy_day_val, start=start_val,
+                         method=eff_method, tp=eff_tp, base=eff_base,
+                         buy_day=eff_day, start=eff_start,
                          skip_buy_dates=deleted, manual_buys=manual)
         out["status"] = "up"
         out["deleted_buys"] = deleted
         out["manual_buys"] = manual
         out["saved_tp"] = saved_tp
+        out["saved_prefs"] = prefs
+        out["active_code"] = active_code
         out["reference"] = None
         return out
 
     out = _safe(run, {"status": "down", "detail": "pg unreachable"})
     if out.get("status") != "up":
         return out
+    eff_code = out["fund"]["code"]
+    eff_method = out["plan"]["method"]
     eff_tp = out["plan"]["tp"]
     # 参考行单独查（缺表/缺行/锁超时不影响计划主状态；独立连接防 aborted 传染，
     # SET LOCAL lock_timeout/statement_timeout 防回测落库锁表拖死计划页）
@@ -385,7 +451,7 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
                 cur.execute("SET LOCAL lock_timeout = '1500ms'")
                 cur.execute("SET LOCAL statement_timeout = '3000ms'")
                 cur.execute(_REFERENCE_SQL,
-                            (code_val, method_val, eff_tp))
+                            (eff_code, eff_method, eff_tp))
                 ref = cur.fetchone()
         if ref:
             out["reference"] = {
@@ -477,18 +543,39 @@ def run_fund_backtest(dsn: str, code: str, *, method: str,
 
 def register_dca_plan_route(app):
     @app.get("/api/funds/dca/plan")
-    def funds_dca_plan(code: str, method: str = "dd_ladder",
-                       tp: str = "", base: float = 1000.0,
-                       buy_day: int = 10, start: str = ""):
-        """个人定投计划指导（三十五~四十轮）：按计划起始日 + 每月 buy_day 号
-        扣款用引擎原规则重放（窗口全史、回撤峰值含计划前；费率口径
-        disc=A 类申购一折）。tp 省略/空串时读取落库偏好（无则 20%），
-        显式传 tp 时优先 URL 覆写。降级契约同族（始终 200）。"""
+    def funds_dca_plan(code: str = "", method: str = "",
+                       tp: str = "", base: str = "",
+                       buy_day: str = "", day: str = "",
+                       start: str = ""):
+        """个人定投计划指导（三十五~四十一轮）：全部参数均可省略，按
+        「显式传参 > 落库偏好/激活基金 > 默认值」解析；兼容 day 与 buy_day
+        两参数名。降级契约同族（始终 200）。"""
+        code_s = (code or "").strip()
+        method_s = (method or "").strip().lower()
         tp_s = (tp or "").strip().lower()
+        base_s = (base or "").strip()
+        day_s = (buy_day or day or "").strip()
+        start_s = (start or "").strip()
+        day_val = None
+        if day_s:
+            try:
+                day_val = int(day_s)
+            except ValueError:
+                day_val = None
+        base_val = None
+        if base_s:
+            try:
+                base_val = float(base_s)
+            except ValueError:
+                base_val = None
         return fetch_dca_plan(
-            config.DATABASE_URL, code, method=_parse_method(method),
-            tp=(_parse_tp(tp_s) if tp_s else None),
-            base=base, buy_day=buy_day, start=start)
+            config.DATABASE_URL,
+            code_s or None,
+            method=_parse_method(method_s) if method_s else None,
+            tp=_parse_tp(tp_s) if tp_s else None,
+            base=base_val,
+            buy_day=day_val,
+            start=start_s or None)
 
     @app.post("/api/funds/dca/backtest-fund")
     def post_fund_backtest(body: dict):
@@ -647,44 +734,140 @@ def register_dca_plan_route(app):
 
     @app.post("/api/funds/dca/plan/config")
     def post_plan_config(body: dict):
-        """持久化某只基金的定投计划止盈点偏好（四十轮）：body {code, tp}——
-        tp 须严格命中 TP_THRESHOLDS 八档白名单（0.05~0.40）；UPSERT 到
-        fund_dca_plan_prefs，后续无 ?tp= 打开计划页自动恢复该止盈点。"""
+        """持久化某只基金的定投计划配置并可选设为默认激活基金（四十~四十一轮）：
+        body {code, tp?, method?, base?, buy_day?, start?, set_active?}——
+        支持局部更新（未传字段保留库内原值），set_active=True 时校验基金
+        存在并写入 app_settings['dca_plan_active_code']。"""
         body = body or {}
         code = str(body.get("code") or "").strip()
         if not re.fullmatch(r"\d{6}", code):
             raise HTTPException(status_code=400, detail="code 须为 6 位数字")
-        raw_tp = body.get("tp")
-        if isinstance(raw_tp, bool) or raw_tp is None:
-            raise HTTPException(
-                status_code=400,
-                detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
-        try:
-            tp_num = float(raw_tp)
-        except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=400,
-                detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
-        tp_val = _parse_tp(tp_num)
-        if not math.isfinite(tp_num) or abs(tp_val - tp_num) > 1e-9:
-            raise HTTPException(
-                status_code=400,
-                detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+
+        tp_val = None
+        if "tp" in body and body.get("tp") is not None:
+            raw_tp = body.get("tp")
+            if isinstance(raw_tp, bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+            try:
+                tp_num = float(raw_tp)
+            except (TypeError, ValueError):
+                raise HTTPException(
+                    status_code=400,
+                    detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+            tp_parsed = _parse_tp(tp_num)
+            if not math.isfinite(tp_num) or abs(tp_parsed - tp_num) > 1e-9:
+                raise HTTPException(
+                    status_code=400,
+                    detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+            tp_val = tp_parsed
+
+        method_val = None
+        if "method" in body and body.get("method") is not None:
+            m_raw = str(body.get("method") or "").strip().lower()
+            if m_raw not in DCA_METHODS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="method 须为 " + "/".join(DCA_METHODS))
+            method_val = m_raw
+
+        base_val = None
+        if "base" in body and body.get("base") is not None:
+            raw_base = body.get("base")
+            if isinstance(raw_base, bool):
+                raise HTTPException(status_code=400,
+                                    detail="base 须在 100~1000000 之间")
+            try:
+                b_num = float(raw_base)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400,
+                                    detail="base 须在 100~1000000 之间")
+            if not math.isfinite(b_num) or b_num < 100.0 or b_num > 1_000_000.0:
+                raise HTTPException(status_code=400,
+                                    detail="base 须在 100~1000000 之间")
+            base_val = round(b_num, 2)
+
+        buy_day_val = None
+        day_key = "buy_day" if "buy_day" in body else ("day" if "day" in body else None)
+        if day_key and body.get(day_key) is not None:
+            raw_day = body.get(day_key)
+            if isinstance(raw_day, bool):
+                raise HTTPException(status_code=400, detail="buy_day 须为 1~28 整数")
+            try:
+                d_num = int(raw_day)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="buy_day 须为 1~28 整数")
+            if (d_num < 1 or d_num > 28
+                    or str(d_num) != str(raw_day).strip()):
+                raise HTTPException(status_code=400, detail="buy_day 须为 1~28 整数")
+            buy_day_val = d_num
+
+        start_val = None
+        if "start" in body and body.get("start") is not None:
+            try:
+                start_val = dt.date.fromisoformat(str(body.get("start")).strip())
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="start 须为 ISO 日期")
+
+        set_active = bool(body.get("set_active"))
+        has_pref_field = any(v is not None for v in (
+            tp_val, method_val, base_val, buy_day_val, start_val))
+        if not has_pref_field and not set_active:
+            raise HTTPException(status_code=400, detail="至少须提供一个配置项")
+
         try:
             with psycopg.connect(config.DATABASE_URL, connect_timeout=3) as conn:
                 _ensure_prefs_table(conn)
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "INSERT INTO fund_dca_plan_prefs (code, tp, updated_at) "
-                        "VALUES (%s, %s, now()) "
-                        "ON CONFLICT (code) DO UPDATE SET "
-                        "tp = EXCLUDED.tp, updated_at = now()",
-                        (code, tp_val))
-                    conn.commit()
+                if set_active:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM fund_basic WHERE code = %s",
+                                    (code,))
+                        if cur.fetchone() is None:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"未找到基金 {code}")
+                if has_pref_field:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "INSERT INTO fund_dca_plan_prefs "
+                            "(code, tp, method, base, buy_day, start_date, "
+                            "updated_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, now()) "
+                            "ON CONFLICT (code) DO UPDATE SET "
+                            "tp = COALESCE(EXCLUDED.tp, fund_dca_plan_prefs.tp), "
+                            "method = COALESCE(EXCLUDED.method, "
+                            "fund_dca_plan_prefs.method), "
+                            "base = COALESCE(EXCLUDED.base, "
+                            "fund_dca_plan_prefs.base), "
+                            "buy_day = COALESCE(EXCLUDED.buy_day, "
+                            "fund_dca_plan_prefs.buy_day), "
+                            "start_date = COALESCE(EXCLUDED.start_date, "
+                            "fund_dca_plan_prefs.start_date), "
+                            "updated_at = now()",
+                            (code, tp_val, method_val, base_val,
+                             buy_day_val, start_val))
+                if set_active:
+                    settings_store.ensure_settings_schema(conn)
+                    settings_store.set_setting(conn, _ACTIVE_CODE_KEY, code)
+                conn.commit()
+                saved = _load_prefs(conn, code) or {}
+                active_code = _load_active_code(conn)
         except HTTPException:
             raise
         except Exception as exc:
             return {"status": "down", "detail": str(exc)}
-        return {"status": "up", "code": code, "tp": tp_val}
+        out = {"status": "up", "code": code,
+               "tp": saved.get("tp") if saved.get("tp") is not None else tp_val}
+        if set_active or any(saved.get(k) is not None for k in (
+                "method", "base", "buy_day", "start")):
+            out.update({
+                "active_code": active_code,
+                "method": saved.get("method"),
+                "base": saved.get("base"),
+                "buy_day": saved.get("buy_day"),
+                "start": saved.get("start"),
+            })
+        return out
 
     return app
