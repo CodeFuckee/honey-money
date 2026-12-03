@@ -23,7 +23,12 @@
 - E2E-514 P1 添加待净值手动记录（2026-12-03 三十九轮）：日期晚于最新净值日 →
   表内标「手动」「待净值」、净值/份额显 —、行动卡切「已完成 ✓」；
 - E2E-515 P2 非法表单校验拦截（2026-12-03 三十九轮）：空日期/金额为 0 时
-  阻止提交并显校验提示，不发无效请求。
+  阻止提交并显校验提示，不发无效请求；
+- E2E-516 P0 页头止盈点切换落库与重开记忆（2026-12-03 四十轮）：切换止盈点
+  20%→25% → POST /api/funds/dca/plan/config → 止盈线与参考卡同步 25%，
+  切走再从侧栏重进仍自动回显 25%；
+- E2E-517 P1 URL 深链接 ?tp= 优先于落库默认值（2026-12-03 四十轮）：库内保存
+  25%，深链接 ?tp=0.3 访问时优先按 30% 请求且不覆写库值。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -477,4 +482,91 @@ class TestDcaPlanPage:
         expect(dlg.get_by_role("alert")).to_contain_text("大于 0")
         assert not any(isinstance(c, tuple) and c[0] == "manual-buy"
                        for c in mock_plan_full)
+
+    def test_plan_tp_select_persists_and_reloads(self, servers, page):
+        """E2E-516（四十轮）：页头止盈点选择器 20%→25% → POST config 落库
+        → 提示已保存且页面止盈线同步 25%；切去其他页再点侧栏「定投计划」重进
+        （不带 ?tp=），选择器与页面仍回显 25%。"""
+        _, frontend_port = servers
+        saved = {"tp": 0.20}
+        config_calls = []
+
+        def handler(route):
+            if route.request.method == "POST":
+                body = json.loads(route.request.post_data or "{}")
+                saved["tp"] = float(body["tp"])
+                config_calls.append(body)
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up",
+                                               "code": body["code"],
+                                               "tp": saved["tp"]}))
+                return
+            qs = parse_qs(urlparse(route.request.url).query)
+            eff_tp = float(qs["tp"][0]) if "tp" in qs else saved["tp"]
+            b = _plan_body(base_body=PLAN_BODY_FULL)
+            b["plan"]["tp"] = eff_tp
+            b["saved_tp"] = saved["tp"]
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", handler)
+        page.route("**/api/funds/dca/plan/config", handler)
+
+        _open_plan(page, frontend_port)
+        sel = page.get_by_label("止盈点")
+        expect(sel).to_have_value("0.2")
+        sel.select_option("0.25")
+        expect(page.locator("p.note", has_text="已将止盈点设为 25%（已保存）")
+              ).to_be_visible(timeout=10_000)
+        expect(page.locator(".card", has_text="历史模拟参考")
+              ).to_contain_text("止盈 25%")
+        assert config_calls == [{"code": "000311", "tp": 0.25}]
+
+        # 切走再点侧栏「定投计划」重进（无 ?tp=），仍回显已保存的 25%
+        page.get_by_role("button", name="金融危机史").click()
+        page.get_by_role("button", name="定投计划").click()
+        expect(page.get_by_role("heading", name="我的定投计划")).to_be_visible()
+        expect(page.get_by_label("止盈点")).to_have_value("0.25", timeout=10_000)
+        expect(page.locator(".card", has_text="历史模拟参考")
+              ).to_contain_text("止盈 25%")
+
+        # 整页刷新无 ?tp= 重载，仍自动从服务端加载已保存的 25%
+        page.goto(f"http://127.0.0.1:{frontend_port}/data/dca-plan")
+        expect(page.get_by_role("heading", name="我的定投计划")).to_be_visible()
+        expect(page.get_by_label("止盈点")).to_have_value("0.25", timeout=10_000)
+
+    def test_plan_tp_deeplink_overrides_saved(self, servers, page):
+        """E2E-517（四十轮）：库内已保存 25%，通过深链接 ?tp=0.3 访问时
+        优先按 30% 请求并展示 30%，且不触发 POST config 覆写库值。"""
+        _, frontend_port = servers
+        get_urls = []
+        config_calls = []
+
+        def handler(route):
+            if route.request.method == "POST":
+                config_calls.append(route.request.url)
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up"}))
+                return
+            get_urls.append(route.request.url)
+            qs = parse_qs(urlparse(route.request.url).query)
+            eff_tp = float(qs["tp"][0]) if "tp" in qs else 0.25
+            b = _plan_body(base_body=PLAN_BODY_FULL)
+            b["plan"]["tp"] = eff_tp
+            b["saved_tp"] = 0.25
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", handler)
+        page.route("**/api/funds/dca/plan/config", handler)
+
+        page.goto(f"http://127.0.0.1:{frontend_port}/data/dca-plan"
+                  "?code=000311&tp=0.3")
+        expect(page.get_by_role("heading", name="我的定投计划")).to_be_visible()
+        expect(page.get_by_label("止盈点")).to_have_value("0.3", timeout=10_000)
+        expect(page.locator(".card", has_text="历史模拟参考")
+              ).to_contain_text("止盈 30%")
+        assert any("tp=0.3" in u for u in get_urls), get_urls
+        assert config_calls == []
+
 

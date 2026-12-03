@@ -6,6 +6,22 @@
 ## [Unreleased]
 
 ### Fixed
+- **回测落库合并事务持 DDL 排他锁致定投计划页及排行读查询卡死（2026-12-03
+  四十轮生产实证修复）**：
+  - **根因**：`scheduler.py` 三处大表合并事务（分阶段单方法第 308 行 / 增量
+    第 421–422 行 / 单策略全量第 579 行）开头调 `ensure_tp_tables` /
+    `ensure_tp_schema` + `ensure_fp_schema`（内含 `ALTER TABLE ... ADD COLUMN
+    IF NOT EXISTS`）后未立即提交，PostgreSQL 即使列已存在仍持有
+    `fund_dca_tp_result`/`fund_dca_tp_rounds` 的 `AccessExclusiveLock` 贯穿
+    7~10 分钟大批量 `DELETE + INSERT`；同时 `dca_plan.py` 查可选「历史模拟参考」
+    未设 `lock_timeout`/`statement_timeout`，导致 `/api/funds/dca/plan` 全页挂起
+    超时（生产实证 6 个请求卡 539s）；
+  - **修复**：① `scheduler.py` 全部 3 处 DDL 后立即 `conn.commit()` 释放排他锁，
+    后续数据合并仅持 `RowExclusiveLock`（MVCC 不阻塞前端 `SELECT`）；②
+    `dca_plan.py` 参考卡查询加 `SET LOCAL lock_timeout = '1500ms'` 与
+    `SET LOCAL statement_timeout = '3000ms'`，锁表时 1.5s 内优雅降级为不显参考卡，
+    不拖死主页面。+2 后端回归测试（参考卡锁超时降级 + scheduler 3 处 DDL
+    commit 回归锚）。
 - **分布式派发鲁棒性两处（2026-12-02 四轮金丝雀灰度实测暴露）**：生产灰度
   canary（任务 10 pl_ladder_stop）跑出两个真实缺陷并当场修复——
   ① **消费者侧块失败改为 attempts 重派而非一票否决**：mdc worker 经
@@ -23,6 +39,20 @@
   全量 1049 passed（6ac6d458）。
 
 ### Added
+- **计划页支持页头设置止盈点并落库持久化（2026-12-03 四十轮）**：用户需求
+  定投计划页增加止盈点设置，并记住上次设定：
+  - **后端 `dca_plan.py`**：新表 `fund_dca_plan_prefs (code PK, tp, updated_at)`
+    幂等建表，按基金 `code` 持久化八档白名单止盈点（`5%~40%`）；新增
+    `POST /api/funds/dca/plan/config`（6 位 code + `TP_THRESHOLDS` 400 校验，
+    UPSERT 入库，死 DSN 降级 200 down）；`GET /api/funds/dca/plan` 的 `tp`
+    默认改为 `""`——未传时自动读取落库止盈点（无记录回落 20%），URL 显式传
+    `?tp=` 时优先 URL 且不覆写库值，响应新增 `saved_tp`；
+  - **前端 `App.vue`**：页头工具栏新增「止盈点」八档选择器（`5%~40%`），
+    切换即调 `/config` 落库并联动重算当前轮状态、止盈记录、历史模拟参考卡与
+    「运行回测」按钮；后续直接点侧栏打开或整页刷新自动恢复已保存止盈点。
+  +5 后端单测（UPSERT/建表、400 校验、死 DSN 降级、路由注册、缺省读库与 URL
+  覆写优先级）+2 E2E（E2E-516 切换落库+切页/刷新记忆、E2E-517 深链接 `?tp=`
+  优先不覆写），全量 1088 后端测试 + 12/12 计划页 E2E 通过。
 - **计划页手动添加定投记录（2026-12-03 三十九轮）**：用户需求 `/data/dca-plan`
   增加手动添加定投记录功能。落地：
   - **引擎 `dca_backtest.py`**：`simulate`/`simulate_multi` 新增可选参数

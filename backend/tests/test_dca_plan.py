@@ -946,3 +946,209 @@ class TestManualBuysEndpoints:
         assert "/api/funds/dca/plan/manual-buy" in paths
         assert "/api/funds/dca/plan/delete-manual-buy" in paths
 
+
+# ===== 四十轮：止盈点设置持久化（fund_dca_plan_prefs）+ 锁表根治 =====
+
+class _PrefsConn:
+    """止盈点偏好表的最小连接桩：模拟 UPSERT/SELECT 与超时设置记录。"""
+
+    def __init__(self, initial=None, fail_reference=False):
+        self.prefs = dict(initial or {})   # code -> tp
+        self.fail_reference = fail_reference
+        self.executed = []
+        self._fetch_one = None
+        self._fetch_all = []
+
+    def commit(self):
+        pass
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        self._fetch_one = None
+        self._fetch_all = []
+        if "INSERT INTO fund_dca_plan_prefs" in sql and params:
+            self.prefs[params[0]] = float(params[1])
+        elif ("FROM fund_dca_plan_prefs" in sql
+              and sql.lstrip().startswith("SELECT")):
+            code = params[0]
+            if code in self.prefs:
+                self._fetch_one = (self.prefs[code],)
+        elif "FROM fund_dca_tp_result" in sql:
+            if self.fail_reference:
+                raise RuntimeError("canceling statement due to lock timeout")
+            self._fetch_one = (120, 4, 120000.0, 0.21, 0.13, 25000.0, 800.0,
+                               1350)
+
+    def fetchone(self):
+        return self._fetch_one
+
+    def fetchall(self):
+        return self._fetch_all
+
+
+class TestPlanTpPrefsAndLockGuards:
+    def test_save_and_update_tp_pref(self, monkeypatch):
+        """POST /api/funds/dca/plan/config 幂等建表并按 code UPSERT 止盈点。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _PrefsConn()
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+
+        r1 = client.post("/api/funds/dca/plan/config",
+                         json={"code": "000311", "tp": 0.25})
+        assert r1.status_code == 200
+        assert r1.json() == {"status": "up", "code": "000311", "tp": 0.25}
+        assert store.prefs["000311"] == pytest.approx(0.25)
+
+        r2 = client.post("/api/funds/dca/plan/config",
+                         json={"code": "000311", "tp": 0.3})
+        assert r2.status_code == 200
+        assert r2.json()["tp"] == pytest.approx(0.30)
+        assert store.prefs["000311"] == pytest.approx(0.30)
+        sqls = [s for s, _ in store.executed]
+        assert any("CREATE TABLE IF NOT EXISTS fund_dca_plan_prefs" in s
+                   for s in sqls)
+        assert any("ON CONFLICT (code) DO UPDATE" in s for s in sqls)
+
+    def test_config_validations(self):
+        """400 校验：非 6 位 code、白名单外 tp、非数/布尔/缺失。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        client = TestClient(app)
+        for body in (
+            {"code": "abc", "tp": 0.2},
+            {"code": "00031", "tp": 0.2},
+            {"code": "000311", "tp": 0.22},
+            {"code": "000311", "tp": 0},
+            {"code": "000311", "tp": -0.1},
+            {"code": "000311", "tp": 0.5},
+            {"code": "000311", "tp": "abc"},
+            {"code": "000311", "tp": True},
+            {"code": "000311"},
+        ):
+            r = client.post("/api/funds/dca/plan/config", json=body)
+            assert r.status_code == 400, (body, r.status_code)
+
+    def test_config_dead_dsn_returns_200_down(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.config as cfg
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        prev = cfg.DATABASE_URL
+        cfg.DATABASE_URL = DEAD_DSN
+        try:
+            client = TestClient(app)
+            r = client.post("/api/funds/dca/plan/config",
+                            json={"code": "000311", "tp": 0.25})
+            assert r.status_code == 200
+            assert r.json()["status"] == "down"
+        finally:
+            cfg.DATABASE_URL = prev
+
+    def test_config_route_registered_in_main(self):
+        from app.main import create_app
+        from fastapi.testclient import TestClient
+        client = TestClient(create_app())
+        paths = {r.path for r in client.app.routes}
+        assert "/api/funds/dca/plan/config" in paths
+
+    def test_fetch_uses_saved_tp_and_url_overrides(self, monkeypatch):
+        """GET 缺省 tp="" 时读取落库止盈点（无记录回落 0.20）；显式传 tp 时
+        优先使用显式值且不覆写库值。"""
+        import app.dca_plan as dp
+
+        store = _PrefsConn(initial={"000311": 0.25})
+        nav = _nav_frame(np.full(100, 0.001))
+        basic = pd.DataFrame(
+            {"name": ["测试沪深300指数增强A"], "fund_type": ["指数型-股票"],
+             "delisted": [False]},
+            index=pd.Index(["000311"], name="code"))
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        monkeypatch.setattr(dp, "_load_basic", lambda conn, codes: basic)
+        monkeypatch.setattr(dp, "_load_nav", lambda conn, codes: nav)
+
+        # 未显式传 tp → 生效落库 0.25，saved_tp=0.25
+        out_saved = dp.fetch_dca_plan("dsn", "000311", tp=None,
+                                      start="2024-01-01")
+        assert out_saved["status"] == "up"
+        assert out_saved["plan"]["tp"] == pytest.approx(0.25)
+        assert out_saved["saved_tp"] == pytest.approx(0.25)
+
+        # 显式传 tp=0.30 → 优先 0.30，且库内仍保留 0.25
+        out_override = dp.fetch_dca_plan("dsn", "000311", tp=0.30,
+                                         start="2024-01-01")
+        assert out_override["plan"]["tp"] == pytest.approx(0.30)
+        assert out_override["saved_tp"] == pytest.approx(0.25)
+        assert store.prefs["000311"] == pytest.approx(0.25)
+
+        # 无落库记录且未传 tp → 回落默认 0.20
+        store.prefs.clear()
+        out_default = dp.fetch_dca_plan("dsn", "000311", tp=None,
+                                        start="2024-01-01")
+        assert out_default["plan"]["tp"] == pytest.approx(0.20)
+        assert out_default["saved_tp"] is None
+
+    def test_reference_query_sets_lock_timeout_and_degrades(self, monkeypatch):
+        """可选参考卡查询必设 lock_timeout 与 statement_timeout；遇锁超时时
+        仅 reference=None，主计划状态正常返回 status=up 不被拖死。"""
+        import app.dca_plan as dp
+
+        store = _PrefsConn(fail_reference=True)
+        nav = _nav_frame(np.full(100, 0.001))
+        basic = pd.DataFrame(
+            {"name": ["测试沪深300指数增强A"], "fund_type": ["指数型-股票"],
+             "delisted": [False]},
+            index=pd.Index(["000311"], name="code"))
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        monkeypatch.setattr(dp, "_load_basic", lambda conn, codes: basic)
+        monkeypatch.setattr(dp, "_load_nav", lambda conn, codes: nav)
+
+        out = dp.fetch_dca_plan("dsn", "000311", tp=0.20, start="2024-01-01")
+        assert out["status"] == "up"
+        assert out["reference"] is None
+        assert len(out["buys"]) == 3
+        sqls = [s for s, _ in store.executed]
+        assert any("SET LOCAL lock_timeout" in s for s in sqls)
+        assert any("SET LOCAL statement_timeout" in s for s in sqls)
+
+    def test_scheduler_commits_ddl_before_merge(self):
+        """回归锚（2026-12-03 生产锁表事故）：scheduler.py 全部 3 处大表合并
+        事务中，ensure_tp_tables / ensure_tp_schema 之后必须先 conn.commit()
+        释放 ALTER TABLE 的 AccessExclusiveLock，再进入大表 merge。"""
+        src = (Path(__file__).resolve().parents[1] / "app" / "scheduler.py"
+               ).read_text(encoding="utf-8")
+        lines = src.splitlines()
+        checked = 0
+        for i, line in enumerate(lines):
+            if ("dca_store.ensure_tp_tables(conn)" in line
+                    or "dca_store.ensure_tp_schema(conn)" in line):
+                # 紧随其后（最多隔 2 行含 ensure_fp_schema）必须先 commit 再 merge
+                window = "\n".join(lines[i + 1:i + 4])
+                assert "conn.commit()" in window, (
+                    f"scheduler.py:{i + 1} DDL 后未立即 conn.commit() 释放锁"
+                )
+                checked += 1
+        assert checked == 3
+
+

@@ -75,6 +75,21 @@ def _ensure_manual_table(conn):
         cur.execute(_MANUAL_DDL)
 
 
+def _ensure_prefs_table(conn):
+    """幂等建止盈点偏好表（首次使用时调用）。"""
+    with conn.cursor() as cur:
+        cur.execute(_PREFS_DDL)
+
+
+def _load_saved_tp(conn, code: str) -> float | None:
+    """该基金已保存的止盈点（无记录 None）。"""
+    with conn.cursor() as cur:
+        cur.execute("SELECT tp FROM fund_dca_plan_prefs WHERE code = %s",
+                    (code,))
+        row = cur.fetchone()
+        return float(row[0]) if row else None
+
+
 def _load_deleted(conn, code: str) -> list[str]:
     """该基金全部已删除的买入日期（ISO 串升序）。"""
     with conn.cursor() as cur:
@@ -96,9 +111,21 @@ def _load_manual(conn, code: str) -> list[dict]:
                 for r in cur.fetchall()]
 
 
+# 止盈点偏好表（2026-12-03 四十轮）：用户在该基金定投计划上保存的止盈线
+# （TP_THRESHOLDS 八档白名单内）——直接从侧栏打开计划页时自动恢复上次设置。
+_PREFS_DDL = """
+CREATE TABLE IF NOT EXISTS fund_dca_plan_prefs (
+  code       VARCHAR(10) PRIMARY KEY,
+  tp         DOUBLE PRECISION NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"""
+
 # 历史模拟参考行（三十七轮补「止盈轮均月投入」）：轮次表该基金同方法同
 # 止盈线的 disc 口径轮次，每轮 月均投入 = invested × 30.44 ÷ round_days，
-# 取轮间平均（NULLIF 防 0 天轮除零；无轮次 → NULL 前端显 —）
+# 取轮间平均（NULLIF 防 0 天轮除零；无轮次 → NULL 前端显 —）。
+# 纵深防御（四十轮）：可选参考卡绝不拖死主计划——锁表时 1.5s 内放弃
+# （statement_timeout 3s 兜底极慢查询），失败仅参考卡不显示。
 _REFERENCE_SQL = """
 SELECT f.full_months, f.full_rounds, f.full_invested,
        f.full_profit_rate_disc, f.full_xirr_disc, f.full_realized_disc,
@@ -277,22 +304,24 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
 
 
 def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
-                   tp: float = TAKE_PROFIT, base: float = 1000.0,
+                   tp: float | None = None, base: float = 1000.0,
                    buy_day: int = 10, start: str | None = None) -> dict:
     """单基金定投计划状态（个人指导页数据源）。
 
     参数：code 六位基金代码；method 白名单（DCA_METHODS，缺省 dd_ladder
-    回撤加码）；tp 白名单止盈线（缺省 0.20）；base 每期现金基数（100~100万，
-    缺省 1000）；buy_day 每月扣款日（1~28，缺省 10）；start 计划起始日
-    （ISO 日期串，缺省今天·东八区）。费率口径 disc（A 类一折）。
+    回撤加码）；tp 白名单止盈线（None 时优先读取 fund_dca_plan_prefs
+    已保存偏好，无记录回落 0.20；显式传入时优先 URL 覆写）；base 每期
+    现金基数（100~100万，缺省 1000）；buy_day 每月扣款日（1~28，
+    缺省 10）；start 计划起始日（ISO 日期串，缺省今天·东八区）。
+    费率口径 disc（A 类一折）。
 
     响应（status=up）：fund/window/plan/state/pending_buy/next_buy_date/
-    buys/tps + reference（该基金同方法同止盈线的全史回测快照行，来自
-    fund_dca_tp_result，缺行 null——「历史上这只基金跑同策略」的参考）。
-    降级契约同族：PG 不可达/参数外无基金数据 → 200 status=down。
+    buys/tps/deleted_buys/manual_buys/saved_tp + reference（该基金同方法
+    同止盈线的全史回测快照行，来自 fund_dca_tp_result，缺行或锁超时 null
+    ——绝不阻塞计划主状态）。降级契约同族：PG 不可达/无基金数据 → 200 down。
     """
     method_val = _parse_method(method)
-    tp_val = _parse_tp(tp)
+    explicit_tp = _parse_tp(tp) if tp is not None else None
     try:
         base_val = float(base)
     except (TypeError, ValueError):
@@ -316,8 +345,10 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
         with psycopg.connect(dsn, connect_timeout=3) as conn:
             _ensure_deleted_table(conn)
             _ensure_manual_table(conn)
+            _ensure_prefs_table(conn)
             deleted = _load_deleted(conn, code_val)
             manual = _load_manual(conn, code_val)
+            saved_tp_raw = _load_saved_tp(conn, code_val)
             basic = _load_basic(conn, [code_val])
             if code_val not in basic.index:
                 return {"status": "down",
@@ -326,26 +357,35 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
         if len(nav) < 2:
             return {"status": "down",
                     "detail": f"基金 {code_val} 净值数据不足"}
+        saved_tp = (_parse_tp(saved_tp_raw)
+                    if saved_tp_raw is not None else None)
+        eff_tp = (explicit_tp if explicit_tp is not None
+                  else (saved_tp if saved_tp is not None else TAKE_PROFIT))
         row = basic.loc[code_val]
         out = build_plan(nav, row["name"], row["fund_type"],
-                         method=method_val, tp=tp_val, base=base_val,
+                         method=method_val, tp=eff_tp, base=base_val,
                          buy_day=buy_day_val, start=start_val,
                          skip_buy_dates=deleted, manual_buys=manual)
         out["status"] = "up"
         out["deleted_buys"] = deleted
         out["manual_buys"] = manual
+        out["saved_tp"] = saved_tp
         out["reference"] = None
         return out
 
     out = _safe(run, {"status": "down", "detail": "pg unreachable"})
     if out.get("status") != "up":
         return out
-    # 参考行单独查（缺表/缺行不影响计划主状态；独立连接防 aborted 传染）
+    eff_tp = out["plan"]["tp"]
+    # 参考行单独查（缺表/缺行/锁超时不影响计划主状态；独立连接防 aborted 传染，
+    # SET LOCAL lock_timeout/statement_timeout 防回测落库锁表拖死计划页）
     try:
         with psycopg.connect(dsn, connect_timeout=3) as conn:
             with conn.cursor() as cur:
+                cur.execute("SET LOCAL lock_timeout = '1500ms'")
+                cur.execute("SET LOCAL statement_timeout = '3000ms'")
                 cur.execute(_REFERENCE_SQL,
-                            (code_val, method_val, tp_val))
+                            (code_val, method_val, eff_tp))
                 ref = cur.fetchone()
         if ref:
             out["reference"] = {
@@ -438,17 +478,17 @@ def run_fund_backtest(dsn: str, code: str, *, method: str,
 def register_dca_plan_route(app):
     @app.get("/api/funds/dca/plan")
     def funds_dca_plan(code: str, method: str = "dd_ladder",
-                       tp: str = "0.2", base: float = 1000.0,
+                       tp: str = "", base: float = 1000.0,
                        buy_day: int = 10, start: str = ""):
-        """个人定投计划指导（三十五轮）：按计划起始日 + 每月 buy_day 号
+        """个人定投计划指导（三十五~四十轮）：按计划起始日 + 每月 buy_day 号
         扣款用引擎原规则重放（窗口全史、回撤峰值含计划前；费率口径
-        disc=A 类申购一折）。响应含当前轮状态、本月扣款预告（按最新净值
-        回撤预估，以扣款日实际为准）、每期买入明细、止盈轮次、与该基金
-        全史同策略回测参考。降级契约同族（始终 200）。"""
+        disc=A 类申购一折）。tp 省略/空串时读取落库偏好（无则 20%），
+        显式传 tp 时优先 URL 覆写。降级契约同族（始终 200）。"""
+        tp_s = (tp or "").strip().lower()
         return fetch_dca_plan(
             config.DATABASE_URL, code, method=_parse_method(method),
-            tp=_parse_tp(tp.strip().lower()), base=base, buy_day=buy_day,
-            start=start)
+            tp=(_parse_tp(tp_s) if tp_s else None),
+            base=base, buy_day=buy_day, start=start)
 
     @app.post("/api/funds/dca/backtest-fund")
     def post_fund_backtest(body: dict):
@@ -604,5 +644,47 @@ def register_dca_plan_route(app):
         except Exception as exc:
             return {"status": "down", "detail": str(exc)}
         return {"status": "up", "code": code, "manual_buys": manual}
+
+    @app.post("/api/funds/dca/plan/config")
+    def post_plan_config(body: dict):
+        """持久化某只基金的定投计划止盈点偏好（四十轮）：body {code, tp}——
+        tp 须严格命中 TP_THRESHOLDS 八档白名单（0.05~0.40）；UPSERT 到
+        fund_dca_plan_prefs，后续无 ?tp= 打开计划页自动恢复该止盈点。"""
+        body = body or {}
+        code = str(body.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            raise HTTPException(status_code=400, detail="code 须为 6 位数字")
+        raw_tp = body.get("tp")
+        if isinstance(raw_tp, bool) or raw_tp is None:
+            raise HTTPException(
+                status_code=400,
+                detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+        try:
+            tp_num = float(raw_tp)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400,
+                detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+        tp_val = _parse_tp(tp_num)
+        if not math.isfinite(tp_num) or abs(tp_val - tp_num) > 1e-9:
+            raise HTTPException(
+                status_code=400,
+                detail="tp 须为 " + "/".join(f"{t:g}" for t in TP_THRESHOLDS))
+        try:
+            with psycopg.connect(config.DATABASE_URL, connect_timeout=3) as conn:
+                _ensure_prefs_table(conn)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO fund_dca_plan_prefs (code, tp, updated_at) "
+                        "VALUES (%s, %s, now()) "
+                        "ON CONFLICT (code) DO UPDATE SET "
+                        "tp = EXCLUDED.tp, updated_at = now()",
+                        (code, tp_val))
+                    conn.commit()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            return {"status": "down", "detail": str(exc)}
+        return {"status": "up", "code": code, "tp": tp_val}
 
     return app

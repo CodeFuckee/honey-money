@@ -306,6 +306,7 @@ async def _run_backtest_job(dsn: str, task: dict, progress,
                     # ——中断后已合并方法次晚不再重算）
                     with psycopg.connect(dsn) as conn:
                         dca_store.ensure_tp_tables(conn)
+                        conn.commit()   # 先提交 DDL 释放 AccessExclusiveLock，防大合并锁死读查询
                         if stats_m.get("distributed"):
                             # 分布式分支（2026-12-02）：行在暂存表，服务端
                             # INSERT SELECT 合并——单事务原子/中断不盖戳与
@@ -420,6 +421,7 @@ async def _run_backtest_job(dsn: str, task: dict, progress,
                 with psycopg.connect(dsn) as conn:
                     dca_store.ensure_tp_schema(conn)     # 多阈值新表 + 波动指标表幂等建表
                     dca_store.ensure_fp_schema(conn)     # 输入指纹表幂等建表
+                    conn.commit()   # 先提交 DDL 释放 AccessExclusiveLock，防大合并锁死读查询
                     if dist_bt:
                         # 分布式分支（2026-12-02）：行在暂存表，服务端合并
                         rk = stats["run_key"]
@@ -577,6 +579,7 @@ async def _run_backtest_method_job(dsn: str, task: dict, progress,
         if stats.get("window_end") else None
     with psycopg.connect(dsn) as conn:
         dca_store.ensure_tp_tables(conn)          # 多阈值三表幂等建表
+        conn.commit()   # 先提交 DDL 释放 AccessExclusiveLock，防大合并锁死读查询
         if stats.get("distributed"):
             # 分布式分支（2026-12-02）：行在暂存表，服务端 INSERT SELECT 合并
             rk = stats["run_key"]

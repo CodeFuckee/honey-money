@@ -118,7 +118,7 @@ function buildQuery() {
   } else if (nav === 'dcaPlan') {
     if (dcaPlanCode.value !== '000311') q.set('code', dcaPlanCode.value)
     if (dcaPlanMethod.value !== 'dd_ladder') q.set('method', dcaPlanMethod.value)
-    if (dcaPlanTp.value !== 0.20) q.set('tp', dcaPlanTp.value)
+    if (dcaPlanTpFromUrl.value && dcaPlanTp.value !== 0.20) q.set('tp', dcaPlanTp.value)
     if (dcaPlanBase.value !== 1000) q.set('base', dcaPlanBase.value)
     if (dcaPlanDay.value !== 10) q.set('day', dcaPlanDay.value)
     if (dcaPlanStart.value !== '2026-12-02') q.set('start', dcaPlanStart.value)
@@ -142,6 +142,7 @@ function scheduleSync() {
 }
 
 function setNav(nav) {
+  if (nav === 'dcaPlan') dcaPlanTpFromUrl.value = false
   activeNav.value = nav
   sidebarOpen.value = false   // 移动端抽屉：选中即收起
   if (!STATIC_MODE) {
@@ -263,7 +264,12 @@ function applyUrl() {
       dcaPlanMethod.value = q.get('method')
     if (q.get('tp') != null) {
       const v = parseFloat(q.get('tp'))
-      if (DCA_TP_OPTIONS.includes(v)) dcaPlanTp.value = v
+      if (DCA_TP_OPTIONS.includes(v)) {
+        dcaPlanTp.value = v
+        dcaPlanTpFromUrl.value = true
+      }
+    } else {
+      dcaPlanTpFromUrl.value = false
     }
     const baseN = parseInt(q.get('base'), 10)
     if (Number.isFinite(baseN) && baseN >= 100 && baseN <= 1000000) dcaPlanBase.value = baseN
@@ -1512,7 +1518,9 @@ function disposeFundChart() {
 const dcaPlan = ref({ status: 'idle', body: null })
 const dcaPlanCode = ref('000311')          // 景顺长城沪深300指数增强A
 const dcaPlanMethod = ref('dd_ladder')     // 回撤加码
-const dcaPlanTp = ref(0.20)                // 止盈线 20%
+const dcaPlanTp = ref(0.20)                // 止盈线（默认 20%，支持页头修改落库）
+const dcaPlanTpFromUrl = ref(false)        // URL 显式 ?tp= 时优先 URL 不覆写落库值
+const dcaPlanTpSaving = ref(false)
 const dcaPlanBase = ref(1000)              // 每期基础金额（元）
 const dcaPlanDay = ref(10)                 // 每月扣款日
 const dcaPlanStart = ref('2026-12-02')     // 计划起始日（今天第 1 期）
@@ -1528,13 +1536,45 @@ async function loadDcaPlan() {
   if (STATIC_MODE) return
   dcaPlan.value = { status: 'loading', body: null }
   try {
+    const tpPart = dcaPlanTpFromUrl.value ? `&tp=${dcaPlanTp.value}` : ''
     const r = await fetch(`/api/funds/dca/plan?code=${dcaPlanCode.value}`
-      + `&method=${dcaPlanMethod.value}&tp=${dcaPlanTp.value}`
+      + `&method=${dcaPlanMethod.value}${tpPart}`
       + `&base=${dcaPlanBase.value}&day=${dcaPlanDay.value}`
       + `&start=${dcaPlanStart.value}`)
-    dcaPlan.value = { status: 'up', body: await apiJson(r) }
+    const body = await apiJson(r)
+    if (body.status === 'up' && body.plan?.tp != null
+        && DCA_TP_OPTIONS.includes(body.plan.tp)) {
+      dcaPlanTp.value = body.plan.tp
+    }
+    dcaPlan.value = { status: 'up', body }
   } catch (e) {
     dcaPlan.value = { status: 'down', detail: apiErrMsg(e), body: null }
+  }
+}
+async function onChangeDcaPlanTp(e) {
+  const nextTp = parseFloat(e.target.value)
+  if (!DCA_TP_OPTIONS.includes(nextTp) || dcaPlanTpSaving.value) return
+  const prevTp = dcaPlanTp.value
+  dcaPlanTp.value = nextTp
+  dcaPlanTpSaving.value = true
+  try {
+    const r = await fetch('/api/funds/dca/plan/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: dcaPlanCode.value, tp: nextTp }),
+    })
+    const body = await apiJson(r)
+    if (body.status !== 'up') throw new Error(body.detail || `HTTP ${r.status}`)
+    dcaPlanTpFromUrl.value = false
+    scheduleSync()
+    await loadDcaPlan()
+    dcaPlanBtOk.value = true
+    dcaPlanBtNote.value = `已将止盈点设为 ${pct0(nextTp)}（已保存）`
+  } catch (err) {
+    dcaPlanTp.value = prevTp
+    dcaPlanBtOk.value = false
+    dcaPlanBtNote.value = `保存止盈点失败：${apiErrMsg(err)}`
+  } finally {
+    dcaPlanTpSaving.value = false
   }
 }
 // 运行回测（三十六轮）：单基金 × 计划方式 × 计划止盈线立即回测落库
@@ -4794,9 +4834,17 @@ watch(
             <div class="toolbar">
               <div>
                 <h2 class="h1">我的定投计划<span class="dc-hint" style="margin-left: 8px">{{ dcaModeLabelOf(dcaPlanMethod) }} · 每月 {{ dcaPlanDay }} 号 · {{ dcaPlanStart }} 起投</span></h2>
-                <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 基础金额可在页头直接修改（自动同步 URL），其余参数可用 URL 调整（code / method / tp / day / start）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
+                <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 止盈点（自动落库保存）与基础金额可在页头直接修改，其余参数可用 URL 调整（code / method / day / start）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
               </div>
               <div class="toolbar-right">
+                <span class="age-wrap" title="当前轮持仓浮盈率达到该止盈点时全仓止盈并开启新一轮（自动落库保存，下次打开仍记住）">
+                  <span class="age-suffix">止盈点</span>
+                  <select id="dca-plan-tp" aria-label="止盈点" class="plan-tp-select"
+                    :value="dcaPlanTp" :disabled="dcaPlanTpSaving"
+                    @change="onChangeDcaPlanTp">
+                    <option v-for="t in DCA_TP_OPTIONS" :key="t" :value="t">{{ Math.round(t * 100) }}%</option>
+                  </select>
+                </span>
                 <span class="age-wrap" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">
                   <span class="age-suffix">每期基础金额</span>
                   <InputNumber v-model="dcaPlanBase" :min="100" :max="1000000"
@@ -6651,6 +6699,11 @@ body {
 }
 .manual-dialog-actions {
   display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;
+}
+.plan-tp-select {
+  height: 30px; padding: 0 8px; font: inherit; font-size: 13px;
+  border: 1px solid var(--btn-border-color); border-radius: 4px;
+  background: var(--bg-1, #fff); color: var(--fg-1); cursor: pointer;
 }
 .browse-pager {
   display: flex; align-items: center; justify-content: center; gap: 18px;
