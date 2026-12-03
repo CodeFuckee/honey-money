@@ -285,6 +285,19 @@ class TestBollLadderPage:
         page.locator("button.boll-link", has_text="两梯抄底 20+20 + 中轨 60").click()
         page.wait_for_timeout(300)
         assert "scheme=low20_20_mid60" in calls["rows"][-1]
+        # 升序排序契约（run 3 后用户实测回归：desc 空串曾被 FastAPI bool
+        # 拒绝 422 →「加载失败 [object Object]」）——点明细表「买入持有」
+        # 列头（对比表无此列，避免「总收益」子串误中「均值总收益」）两次：
+        # 第一次 asc(desc=0)、第二次 desc(desc=1)，表格始终正常渲染
+        page.locator("th", has_text="买入持有").first.click()
+        page.wait_for_timeout(400)
+        expect(page.locator("tr", has_text="贵州茅台").first).to_be_visible()
+        assert "sort=buyhold_return" in calls["rows"][-1]
+        assert "desc=0" in calls["rows"][-1]
+        page.locator("th", has_text="买入持有").first.click()
+        page.wait_for_timeout(400)
+        expect(page.locator("tr", has_text="贵州茅台").first).to_be_visible()
+        assert "desc=1" in calls["rows"][-1]
 
     def test_e2e_bl_005_stock_detail_dialog(self, servers, page):
         """E2E-BL-005 P1 单股复盘弹窗：指标卡 + 双图 + 轮次 chip。"""

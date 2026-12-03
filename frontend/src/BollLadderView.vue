@@ -28,6 +28,12 @@ async function apiJson(r) {
     throw new Error(`服务返回异常（HTTP ${r.status || '?'}，可能为网关超时或服务重启）`)
   }
 }
+// FastAPI 422 的 detail 是对象数组——统一折算成可读字符串（[object Object] 防御）
+function detailText(body) {
+  const d = body?.detail
+  if (d == null) return `HTTP ${body?.status || '?'}`
+  return typeof d === 'string' ? d : JSON.stringify(d)
+}
 function apiErrMsg(e) {
   if (e instanceof TypeError || /Failed to fetch|NetworkError|Load failed/i.test(String(e)))
     return '网络请求失败（后端不可达），请稍后重试'
@@ -87,14 +93,14 @@ async function loadRuns() {
     const r = await fetch('/api/boll-ladder/runs')
     const body = await apiJson(r)
     runs.value = body.runs || []
-    if (body.status === 'down') startError.value = body.detail
+    if (body.status === 'down') startError.value = detailText(body)
   } catch (e) { startError.value = apiErrMsg(e) }
 }
 
 async function refreshRun(runId) {
   const r = await fetch(`/api/boll-ladder/runs/${runId}`)
   const body = await apiJson(r)
-  if (body.status === 'down') { startError.value = body.detail; return null }
+  if (body.status === 'down') { startError.value = detailText(body); return null }
   run.value = body
   if (RUNNING_STATES.includes(body.status)) {
     if (!pollTimer.value)
@@ -132,7 +138,7 @@ async function startRun() {
       }),
     })
     const body = await apiJson(r)
-    if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`)
+    if (!r.ok) throw new Error(detailText(body))
     currentRunId.value = body.run_id
     await loadRuns()
     await refreshRun(body.run_id)
@@ -271,13 +277,14 @@ async function loadRows() {
     const p = new URLSearchParams({
       scheme: activeSchemeId.value,
       sort: rowsSort.value.field || 'total_return',
-      desc: rowsSort.value.order !== 1 ? '1' : '',
+      // FastAPI bool 查询参数不接受空串（422）——升序显式传 '0'（run 3 后用户实测排序回归）
+      desc: rowsSort.value.order !== 1 ? '1' : '0',
       page: String(rowsPage.value), size: String(ROWS_PAGE_SIZE),
       delisted: rowsDelisted.value, q: rowsQuery.value.trim(),
     })
     const r = await fetch(`/api/boll-ladder/runs/${run.value.id}/rows?${p}`)
     const body = await apiJson(r)
-    if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`)
+    if (!r.ok) throw new Error(detailText(body))
     rows.value = { status: 'ok', total: body.total, rows: body.rows }
   } catch (e) {
     rows.value = { status: 'down', total: 0, rows: [], detail: apiErrMsg(e) }
@@ -312,8 +319,8 @@ async function openDetail(code) {
     const r = await fetch(
       `/api/boll-ladder/runs/${run.value.id}/stock/${encodeURIComponent(code)}?scheme=${encodeURIComponent(activeSchemeId.value)}`)
     const body = await apiJson(r)
-    if (!r.ok) throw new Error(body.detail || `HTTP ${r.status}`)
-    if (body.status === 'down') throw new Error(body.detail)
+    if (!r.ok) throw new Error(detailText(body))
+    if (body.status === 'down') throw new Error(detailText(body))
     detail.value = body
     await nextTick()
     renderDetailCharts()
