@@ -315,7 +315,7 @@ frontend/           Vue3 + Vite 前端
                       人工知识硬编码（backend/app/market_crises.py CRISES，
                       scratch/crises_verify.py 可复核））；
                       「BOLL 梯度回测」子页（/data/boll-ladder，侧栏「定投
-                      计划」下方，独立组件 frontend/src/BollLadderView.vue，
+                      止盈回测」下方，独立组件 frontend/src/BollLadderView.vue，
                       2026-12-03：全市场「下轨梯买+上穿中轨加仓+上轨清仓」
                       多方案横向对比——参数/方案编辑器（默认 6 组配比矩阵
                       +自定义 ≤12 组）、启动-进度-取消（3s 轮询）、历史

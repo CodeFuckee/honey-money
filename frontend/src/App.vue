@@ -13,6 +13,7 @@ import AutoComplete from 'primevue/autocomplete'
 import * as echarts from 'echarts/core'
 import { CandlestickChart, BarChart, LineChart, ScatterChart } from 'echarts/charts'
 import { mountDca3DScatter } from './dca3d'
+import BollLadderView from './BollLadderView.vue'
 import { GridComponent, TooltipComponent, DataZoomComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
@@ -54,6 +55,7 @@ const ROUTE_BY_NAV = {
   dash: '/', data: '/data', 'src-sina': '/data/sina',
   'src-ef': '/data/eastmoney', funds: '/data/funds', tasks: '/tasks',
   fundDca: '/data/fund-dca', dcaPlan: '/data/dca-plan',
+  bollLadder: '/data/boll-ladder',
   market: '/data/market-compare',
   crises: '/data/crises',
   backtest: '/backtest', learn: '/learn', stock: '/stock', fund: '/fund',
@@ -124,6 +126,8 @@ function buildQuery() {
     if (dcaPlanOverrides.value.start && dcaPlanStart.value !== '2026-12-02') q.set('start', dcaPlanStart.value)
   } else if (nav === 'crises') {
     if (crisesKey.value) q.set('c', crisesKey.value)
+  } else if (nav === 'bollLadder') {
+    if (window.__bollLadderRunId) q.set('run', String(window.__bollLadderRunId))
   }
   return q
 }
@@ -300,6 +304,9 @@ function applyUrl() {
   // 金融危机史：?c= 深链接指定危机（合法性在 loadMarketCrises 内校验回落）
   if (NAV_BY_PATH[u.pathname] === 'crises' && q.get('c'))
     crisesKey.value = q.get('c')
+  // BOLL 梯度回测：?run= 深链接指定历史任务（BollLadderView onMounted 消费）
+  if (NAV_BY_PATH[u.pathname] === 'bollLadder' && q.get('run'))
+    window.__bollLadderRunId = +q.get('run') || null
 }
 
 
@@ -3826,7 +3833,7 @@ watch(
               { id: 'backtest', label: '回测' }, { id: 'learn', label: '教学' },
               { id: 'settings', label: '设置' }])"
             :key="n.id" class="nav-item"
-              :class="{ active: activeNav === n.id, 'sub-active': (activeNav.startsWith('src-') || activeNav === 'stock' || activeNav === 'funds' || activeNav === 'fund' || activeNav === 'fundDca' || activeNav === 'dcaPlan' || activeNav === 'market' || activeNav === 'crises') && n.id === 'data' }"
+              :class="{ active: activeNav === n.id, 'sub-active': (activeNav.startsWith('src-') || activeNav === 'stock' || activeNav === 'funds' || activeNav === 'fund' || activeNav === 'fundDca' || activeNav === 'dcaPlan' || activeNav === 'bollLadder' || activeNav === 'market' || activeNav === 'crises') && n.id === 'data' }"
             :title="sidebarCollapsed ? n.label : null"
             @click="setNav(n.id)">
             <svg v-if="n.id === 'dash'" class="nav-icon" viewBox="0 0 20 20" fill="none">
@@ -3887,6 +3894,14 @@ watch(
                 <path d="M16.8 2.8v3.4h-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
               定投止盈回测</button>
+            <button class="src-item" :class="{ active: activeNav === 'bollLadder' }"
+              :title="sidebarCollapsed ? 'BOLL 梯度回测' : null" @click="setNav('bollLadder')">
+              <svg class="src-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M2.5 10c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                <path d="M2.5 6.2c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.55"/>
+                <path d="M2.5 13.8c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.55"/>
+              </svg>
+              BOLL 梯度回测</button>
             <button class="src-item" :class="{ active: activeNav === 'dcaPlan' }"
               :title="sidebarCollapsed ? '定投计划' : null" @click="setNav('dcaPlan')">
               <svg class="src-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -5465,6 +5480,12 @@ watch(
             </template>
           </template>
 
+          <!-- ===== BOLL 梯度回测（数据子页：/data/boll-ladder；下轨梯买 +
+               中轨突破加仓 + 上轨清仓，全市场逐股聚合期望/波动/回撤，
+               6 组配比矩阵横向对比——独立组件 BollLadderView.vue） ===== -->
+          <template v-else-if="activeNav === 'bollLadder'">
+            <BollLadderView />
+          </template>
 
           <!-- ===== 519 vs 924 行情对比（数据子页：/api/market/519-924；
                T 日收盘基线、交易日序偏移对齐 T-280~T+1040 复刻中信研报图；

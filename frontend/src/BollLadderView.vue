@@ -3,7 +3,7 @@
 // 全市场逐股独立聚合「单笔期望 EV / 波动 / 回撤」，6 组配比矩阵横向对比。
 // 独立组件挂载于 App.vue（/data/boll-ladder）——策略规则与指标口径见
 // backend/app/boll_ladder.py 模块 docstring。
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DataTable from 'primevue/datatable'
 import Column from 'primevue/column'
 import InputText from 'primevue/inputtext'
@@ -16,11 +16,11 @@ import Paginator from 'primevue/paginator'
 import Dialog from 'primevue/dialog'
 import * as echarts from 'echarts/core'
 import { BarChart, LineChart, ScatterChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
+import { DataZoomComponent, GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-echarts.use([BarChart, LineChart, ScatterChart, GridComponent,
-  TooltipComponent, LegendComponent, CanvasRenderer])
+echarts.use([BarChart, LineChart, ScatterChart, DataZoomComponent, GridComponent,
+  LegendComponent, TitleComponent, TooltipComponent, CanvasRenderer])
 
 async function apiJson(r) {
   try { return await r.json() }
@@ -182,6 +182,16 @@ const cmpChart = ref(null)
 const evChartEl = ref(null)
 const evChart = ref(null)
 
+function _ensureChart(chartRef, el) {
+  if (!el) return null
+  if (chartRef.value && chartRef.value.getDom() !== el) {
+    chartRef.value.dispose()
+    chartRef.value = null
+  }
+  if (!chartRef.value) chartRef.value = echarts.init(el)
+  return chartRef.value
+}
+
 function renderCharts() {
   if (!summaries.value.length) return
   const names = summaries.value.map(s => s.scheme_name || s.scheme_id)
@@ -191,9 +201,9 @@ function renderCharts() {
   const colors = summaries.value.map((s, i) => SCHEME_COLORS[i % SCHEME_COLORS.length])
 
   // EV 柱状图
-  if (evChartEl.value) {
-    evChart.value = evChart.value || echarts.init(evChartEl.value)
-    evChart.value.setOption({
+  const ev = _ensureChart(evChart, evChartEl.value)
+  if (ev) {
+    ev.setOption({
       title: { text: '单笔期望 EV（全市场轮次池）', left: 'center', textStyle: { fontSize: 13 } },
       tooltip: { trigger: 'axis', valueFormatter: v => pct(v) },
       grid: { left: 60, right: 20, top: 40, bottom: 60 },
@@ -206,9 +216,9 @@ function renderCharts() {
           formatter: p => p.value == null ? '—' : (p.value * 100).toFixed(2) + '%' } }],
     }, true)
   }
-  // 风险收益散点：x=平均最大回撤 y=均值总收益，气泡=均值波动
-  if (cmpChartEl.value) {
-    cmpChart.value = cmpChart.value || echarts.init(cmpChartEl.value)
+  // 风险收益散点：x=平均最大回撤（越左越小） y=均值总收益（越上越高），气泡=均值波动
+  const cmp = _ensureChart(cmpChart, cmpChartEl.value)
+  if (cmp) {
     const pts = summaries.value
       .filter(s => s.mean_max_drawdown != null && s.mean_total_return != null)
       .map((s, i) => ({
@@ -216,8 +226,8 @@ function renderCharts() {
         value: [s.mean_max_drawdown, s.mean_total_return, s.mean_volatility],
         itemStyle: { color: colors[i % colors.length] },
       }))
-    cmpChart.value.setOption({
-      title: { text: '收益 × 回撤 × 波动（每方案一点，左下更优）', left: 'center', textStyle: { fontSize: 13 } },
+    cmp.setOption({
+      title: { text: '收益 × 回撤 × 波动（每方案一点，左上更优）', left: 'center', textStyle: { fontSize: 13 } },
       tooltip: { formatter: p => `${p.name}<br/>平均最大回撤 ${pct(p.value[0])}<br/>均值总收益 ${pct(p.value[1])}<br/>均值波动 ${pct(p.value[2])}` },
       grid: { left: 60, right: 30, top: 40, bottom: 50 },
       xAxis: { type: 'value', name: '平均最大回撤',
@@ -230,6 +240,14 @@ function renderCharts() {
     }, true)
   }
 }
+
+// 任务完成或切换历史任务时，待对比双图容器挂载后自动渲染
+watch([() => run.value?.status, summaries], async ([status, list]) => {
+  if (status === 'done' && list.length) {
+    await nextTick()
+    renderCharts()
+  }
+})
 
 // ===== 个股明细（服务端分页/排序/搜索/退市过滤）=====
 const activeSchemeId = ref('')
@@ -315,8 +333,8 @@ function renderDetailCharts() {
   const d = detail.value
   if (!d?.ohlc?.length) return
   const dates = d.ohlc.map(p => p[0])
-  if (detailChartEl.value) {
-    detailChart.value = detailChart.value || echarts.init(detailChartEl.value)
+  const dc = _ensureChart(detailChart, detailChartEl.value)
+  if (dc) {
     const bollMid = d.boll.map(p => p[1])
     const bollUp = d.boll.map(p => p[2])
     const bollLow = d.boll.map(p => p[3])
@@ -358,9 +376,9 @@ function renderDetailCharts() {
       ],
     }, true)
   }
-  if (detailEquityEl.value) {
-    detailEquityChart.value = detailEquityChart.value || echarts.init(detailEquityEl.value)
-    detailEquityChart.value.setOption({
+  const de = _ensureChart(detailEquityChart, detailEquityEl.value)
+  if (de) {
+    de.setOption({
       tooltip: { trigger: 'axis' },
       legend: { top: 0 },
       grid: { left: 60, right: 55, top: 30, bottom: 50 },
@@ -383,6 +401,8 @@ function renderDetailCharts() {
 }
 
 function closeDetail() {
+  detailChart.value?.dispose(); detailChart.value = null
+  detailEquityChart.value?.dispose(); detailEquityChart.value = null
   detail.value = null
   detailError.value = ''
 }

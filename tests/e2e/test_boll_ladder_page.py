@@ -257,6 +257,8 @@ class TestBollLadderPage:
         expect(page.locator(".boll-benchmark")).to_contain_text("买入持有基准")
         expect(page.locator(".boll-benchmark")).to_contain_text("4.00%")
         expect(page.get_by_text("退市股对照组")).to_be_visible()
+        # 期望柱状图 + 收益×回撤×波动散点双图均真实渲染 canvas
+        expect(page.locator(".boll-chart canvas")).to_have_count(2)
 
     def test_e2e_bl_004_rows_contract_scheme_switch_search_sort(self, servers, page):
         """E2E-BL-004 P0 个股明细：方案切换/搜索/退市/排序/分页契约。"""
