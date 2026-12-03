@@ -51,6 +51,7 @@ _RAN_TODAY = """
 SELECT 1 FROM crawl_run
 WHERE task_id = %s AND trigger_kind IN ('schedule', 'catch_up')
   AND started_at::date = %s::date
+  AND (aborted = FALSE OR detail IS NOT NULL)
 LIMIT 1
 """
 
@@ -167,7 +168,11 @@ class TaskStore:
             return cur.rowcount > 0
 
     def ran_today(self, conn, task_id: int, day: str) -> bool:
-        """当天是否已执行过计划内运行（schedule/catch_up；manual 不算）。"""
+        """当天是否已有「有效」计划内运行（schedule/catch_up；manual 不算）。
+        有效 = 未被中止，或中止但留有 detail（业务失败有据可查，等次日）；
+        被外部杀死（部署重启等，detail=NULL 的 aborted 行）不算——调度器
+        catch_up 会补跑（2026-12-02 夜更被部署容器重建杀死后整夜无补跑、
+        数据滞留一晚的事故回归锚）。"""
         with conn.cursor() as cur:
             cur.execute(_RAN_TODAY, (task_id, day))
             return cur.fetchone() is not None

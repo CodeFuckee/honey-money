@@ -167,6 +167,26 @@ class TestCrawlRunLink:
     def test_ran_today_none_when_no_row(self, conn):
         assert TaskStore().ran_today(conn, 5, "2026-10-09") is False
 
+    def test_ran_today_killed_aborted_run_not_counted(self, conn):
+        """被外部杀死的 aborted 行（detail=NULL）不算「今日已跑」——
+        调度器 catch_up 会补跑（2026-12-02 夜更被部署杀死后整夜无补跑、
+        数据滞留一晚的回归锚）。"""
+        def make(rows):
+            c = FakeConn()
+            c.cursor_obj.fetchone_rows = rows
+            return c
+        # 形状锚：SQL 必须带 aborted/detail 有效性判据
+        probe = make([])
+        assert TaskStore().ran_today(probe, 5, "2026-10-09") is False
+        sql = probe.cursor_obj.execute_calls[-1][0]
+        assert "aborted = FALSE OR detail IS NOT NULL" in sql
+        # 行为锚：业务失败（detail 非空）→ 算已跑；外部杀死（detail=NULL）
+        # 的 aborted 行被查询排除 → fetchone None → 未跑 → 补跑
+        c1 = make([(1,)])
+        assert TaskStore().ran_today(c1, 5, "2026-10-09") is True
+        c2 = make([])
+        assert TaskStore().ran_today(c2, 5, "2026-10-09") is False
+
     def test_recent_runs_shape(self, conn):
         conn.cursor_obj.fetchall_rows = [(
             "2026-10-09T18:00:00+08:00", "2026-10-09T18:40:00+08:00",
