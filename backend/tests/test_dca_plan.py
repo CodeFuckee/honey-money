@@ -321,6 +321,18 @@ class TestMergeTpFundTp:
                    for s, _ in conn.executed)
 
 
+class TestReferenceSql:
+    def test_reference_sql_has_round_monthly(self):
+        """参考 SQL 含历史轮均月投入聚合（disc 轮次 avg invested×30.44÷
+        round_days，NULLIF 防 0 天轮）——历史回测口径的止盈轮均月投入。"""
+        from app.dca_plan import _REFERENCE_SQL
+        assert "avg(r.invested * 30.44 / NULLIF(r.round_days, 0))" in _REFERENCE_SQL
+        assert "r.fee = 'disc'" in _REFERENCE_SQL
+        assert "fund_dca_tp_rounds r" in _REFERENCE_SQL
+        # 相关子查询对齐外层 code/method/tp
+        assert "r.code = f.code" in _REFERENCE_SQL
+
+
 class TestBacktestFundRoute:
     def test_route_down_on_dead_dsn(self):
         """死 DSN → 200 down（降级契约同族）。"""

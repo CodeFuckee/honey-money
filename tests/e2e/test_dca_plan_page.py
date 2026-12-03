@@ -45,7 +45,8 @@ PLAN_BODY = {
     "tps": [],
     "reference": {"months": 159, "rounds": 6, "invested": 246000.0,
                   "profit_rate": 0.1834, "xirr": 0.1228,
-                  "realized": 46414.06, "gap_avg_days": 1107.67},
+                  "realized": 46414.06, "gap_avg_days": 1107.67,
+                  "avg_round_monthly": 1391},
 }
 
 
@@ -183,6 +184,11 @@ class TestDcaPlanPage:
               ).to_contain_text("+18.3%")
         expect(page.locator(".dc-item", has_text="年化 XIRR")
               ).to_contain_text("+12.3%")
+        # 历史口径「止盈轮均月投入」：1,391 元（1.39×，÷回测基础 1,000 元）
+        ref_item = page.locator(".card", has_text="历史模拟参考") \
+            .locator(".dc-item", has_text="止盈轮均月投入")
+        expect(ref_item).to_contain_text("1,391 元")
+        expect(ref_item).to_contain_text("1.39×")
 
     def test_deeplink_params(self, servers, page, mock_plan):
         """E2E-506：深链接 /data/dca-plan?code=110030&tp=0.3&base=2000
@@ -223,7 +229,8 @@ class TestDcaPlanPage:
         夹具）时该项隐藏。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
-        item = page.locator(".dc-item", has_text="止盈轮均月投入")
+        item = page.locator(".dc-grid", has_text="本轮开始日") \
+            .locator(".dc-item", has_text="止盈轮均月投入")
         expect(item).to_contain_text("1.50×")
         expect(item).to_contain_text("月均 1,500 元")
         rows = page.locator(".card", has_text="每期买入记录") \
@@ -239,7 +246,8 @@ class TestDcaPlanPage:
         才出数。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
-        item = page.locator(".dc-item", has_text="止盈轮均月投入")
+        item = page.locator(".dc-grid", has_text="本轮开始日") \
+            .locator(".dc-item", has_text="止盈轮均月投入")
         expect(item).to_be_visible()
         expect(item).to_contain_text("—")
         expect(item).to_contain_text("尚无止盈轮次")

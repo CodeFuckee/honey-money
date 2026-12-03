@@ -60,6 +60,23 @@ def _load_deleted(conn, code: str) -> list[str]:
         return [r[0].isoformat() for r in cur.fetchall()]
 
 
+# 历史模拟参考行（三十七轮补「止盈轮均月投入」）：轮次表该基金同方法同
+# 止盈线的 disc 口径轮次，每轮 月均投入 = invested × 30.44 ÷ round_days，
+# 取轮间平均（NULLIF 防 0 天轮除零；无轮次 → NULL 前端显 —）
+_REFERENCE_SQL = """
+SELECT f.full_months, f.full_rounds, f.full_invested,
+       f.full_profit_rate_disc, f.full_xirr_disc, f.full_realized_disc,
+       f.gap_avg_days_disc,
+       (SELECT round(avg(r.invested * 30.44 / NULLIF(r.round_days, 0))
+                     ::numeric, 0)
+          FROM fund_dca_tp_rounds r
+         WHERE r.code = f.code AND r.method = f.method
+           AND r.tp = f.tp AND r.fee = 'disc') AS avg_round_monthly_disc
+  FROM fund_dca_tp_result f
+ WHERE f.code = %s AND f.method = %s AND f.tp = %s
+"""
+
+
 def _mult_of(method: str, dd: float | None):
     """回撤梯度方式的倍数预估（dd 为 None 或非梯度方式 → None）。"""
     ladder = DD_LADDERS.get(method)
@@ -244,13 +261,8 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
     try:
         with psycopg.connect(dsn, connect_timeout=3) as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT full_months, full_rounds, full_invested, "
-                    "full_profit_rate_disc, full_xirr_disc, "
-                    "full_realized_disc, gap_avg_days_disc "
-                    "FROM fund_dca_tp_result "
-                    "WHERE code=%s AND method=%s AND tp=%s",
-                    (code_val, method_val, tp_val))
+                cur.execute(_REFERENCE_SQL,
+                            (code_val, method_val, tp_val))
                 ref = cur.fetchone()
         if ref:
             out["reference"] = {
@@ -260,7 +272,11 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
                 "xirr": (round(ref[4], 4) if ref[4] is not None else None),
                 "realized": (round(ref[5], 2) if ref[5] is not None
                              else None),
-                "gap_avg_days": ref[6]}
+                "gap_avg_days": ref[6],
+                # 历史轮均月投入（disc 元/月，三十七轮用户需求：历史回测
+                # 口径的「止盈轮均月投入 ÷ 基础金额」参照）
+                "avg_round_monthly": (int(ref[7]) if ref[7] is not None
+                                      else None)}
     except Exception:
         out["reference"] = None   # 参考行缺失不影响计划主状态
     return out

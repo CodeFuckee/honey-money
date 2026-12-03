@@ -4898,7 +4898,7 @@ watch(
               <!-- 历史模拟参考 -->
               <div class="card" style="padding: 14px 16px 18px; margin: 12px 0" v-if="dcaPlan.body.reference">
                 <h3 class="h2" style="margin: 0 0 8px">历史模拟参考<span class="dc-hint" style="margin-left: 6px">该基金全史窗口跑同策略（{{ dcaModeLabelOf(dcaPlanMethod) }} · 止盈 {{ pct0(dcaPlanTp) }} · {{ dcaPlan.body.reference.months }} 个月）</span></h3>
-                <div class="dc-grid" style="grid-template-columns: repeat(5, 1fr)">
+                <div class="dc-grid" style="grid-template-columns: repeat(6, 1fr)">
                   <div class="dc-item">
                     <div class="dc-label">止盈轮次<span class="dc-hint">全史窗口</span></div>
                     <div class="dc-value">{{ dcaPlan.body.reference.rounds ?? '—' }}</div>
@@ -4906,6 +4906,10 @@ watch(
                   <div class="dc-item">
                     <div class="dc-label">平均止盈间隔<span class="dc-hint">同费率口径</span></div>
                     <div class="dc-value">{{ dcaPlan.body.reference.gap_avg_days != null ? '≈' + (dcaPlan.body.reference.gap_avg_days / 30.44).toFixed(1) + ' 月/轮' : '—' }}</div>
+                  </div>
+                  <div class="dc-item">
+                    <div class="dc-label" title="历史回测口径的「止盈轮均月投入」：全史已完成止盈轮次中每轮「轮内总投入 ÷ 轮内月数」的月均投入金额（回测基础 1,000 元/月）">止盈轮均月投入<span class="dc-hint">历史 · ÷1,000 元</span></div>
+                    <div class="dc-value"><span v-if="dcaPlan.body.reference.avg_round_monthly != null">{{ fmt(dcaPlan.body.reference.avg_round_monthly) }} 元<span class="dc-hint">（{{ (dcaPlan.body.reference.avg_round_monthly / 1000).toFixed(2) }}×）</span></span><span v-else>—</span></div>
                   </div>
                   <div class="dc-item">
                     <div class="dc-label">总收益率<span class="dc-hint">全史止盈重来</span></div>
