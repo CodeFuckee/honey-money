@@ -571,6 +571,26 @@ class TestDcaTp:
         page.wait_for_timeout(400)
         assert any("tp=0.3" in u for u in mock_tp), mock_tp[-3:]
 
+    def test_matrix_rate_marks_use_rate_fields(self, servers, page,
+                                               mock_dca, mock_tp):
+        """E2E-523（四十四轮追修）：收益率矩阵红绿框按止盈收益率本身标注，
+        不复用收益额维度——mock 中位/平均率单调增（40% 列最优、5% 列最差）
+        与金额维度（5%/40% 反序）刻意错开，断言 rate 表首行标注落在
+        40%（红实线）与 5%（绿实线），且平均率维度（=中位同列）不产生虚线框
+        在错位格。"""
+        _, frontend_port = servers
+        open_dca(page, frontend_port)
+        rate_tbl = page.locator("table.tp-matrix-rate")
+        expect(rate_tbl).to_be_visible(timeout=10_000)
+        c5 = rate_tbl.locator("tbody tr").nth(0).locator("td").nth(0)
+        expect(c5).to_have_class(re.compile("tp-mx-worst-med"))
+        expect(c5).to_have_class(re.compile("tp-mx-worst-avg"))
+        expect(c5).not_to_have_class(re.compile("tp-mx-best"))
+        c40 = rate_tbl.locator("tbody tr").nth(0).locator("td").nth(7)
+        expect(c40).to_have_class(re.compile("tp-mx-best-med"))
+        expect(c40).to_have_class(re.compile("tp-mx-best-avg"))
+        expect(c40).not_to_have_class(re.compile("tp-mx-worst"))
+
     def test_compare_table_realized_columns(self, servers, page, mock_dca,
                                             mock_tp):
         """E2E-500（二十八轮）：对比表「中位已落袋」「平均已落袋」两列

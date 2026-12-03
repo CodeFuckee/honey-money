@@ -788,8 +788,42 @@ const dcaTpMatrixMarks = computed(() => {
   if (avg.mnKey) marks[avg.mnKey] = { ...(marks[avg.mnKey] || {}), avgWorst: true }
   return marks
 })
+// 止盈收益率/年化矩阵标注（四十四轮追修）：独立于收益额矩阵——按
+// 中位止盈收益率 与 平均止盈收益率 各找最优/最差格（用户反馈复用收益额
+// 维度标注错位：收益额含投入规模效应，率维度应按率本身排优差）
+const dcaTpMatrixRateMarks = computed(() => {
+  const rows = dcaTpMatrix.value?.rows || []
+  const scan = field => {
+    let mx = null, mn = null, mxKey = null, mnKey = null
+    for (const r of rows) for (const c of r.cells) {
+      const v = c[field]
+      if (v == null) continue
+      const k = r.method + '|' + c.tp
+      if (mx == null || v > mx) { mx = v; mxKey = k }
+      if (mn == null || v < mn) { mn = v; mnKey = k }
+    }
+    return { mxKey, mnKey }
+  }
+  const marks = {}
+  const mn = scan('median_profit_rate'), avg = scan('mean_profit_rate')
+  if (mn.mxKey) marks[mn.mxKey] = { ...(marks[mn.mxKey] || {}), medBest: true }
+  if (mn.mnKey) marks[mn.mnKey] = { ...(marks[mn.mnKey] || {}), medWorst: true }
+  if (avg.mxKey) marks[avg.mxKey] = { ...(marks[avg.mxKey] || {}), avgBest: true }
+  if (avg.mnKey) marks[avg.mnKey] = { ...(marks[avg.mnKey] || {}), avgWorst: true }
+  return marks
+})
 function dcaMatrixCellClass(method, tp) {
   const m = dcaTpMatrixMarks.value[method + '|' + tp]
+  if (!m) return {}
+  return {
+    'tp-mx-best-med': !!m.medBest,
+    'tp-mx-worst-med': !!m.medWorst,
+    'tp-mx-best-avg': !!m.avgBest,
+    'tp-mx-worst-avg': !!m.avgWorst,
+  }
+}
+function dcaMatrixRateCellClass(method, tp) {
+  const m = dcaTpMatrixRateMarks.value[method + '|' + tp]
   if (!m) return {}
   return {
     'tp-mx-best-med': !!m.medBest,
@@ -4461,7 +4495,7 @@ watch(
                                 @click="onDcaMatrixCell(row.method, dcaTp)">{{ dcaModeLabelOf(row.method) }}</th>
                             <td v-for="c in row.cells" :key="c.tp"
                                 :class="{ 'tp-mx-active': dcaMode === row.method && dcaTp === c.tp,
-                                          ...dcaMatrixCellClass(row.method, c.tp) }"
+                                          ...dcaMatrixRateCellClass(row.method, c.tp) }"
                                 style="cursor: pointer; text-align: right"
                                 :title="`止盈收益年化 中位 ${pctp(c.median_xirr)} / 平均 ${pctp(c.mean_xirr)} · 样本 ${c.count ?? '—'} 只 · 点击切换到 ${dcaModeLabelOf(row.method)} + 止盈 ${dcaTpLabel(c.tp)}`"
                                 @click="onDcaMatrixCell(row.method, c.tp)">
