@@ -72,6 +72,18 @@ backend/            Python 后端（FastAPI）
   app/adjust.py       复权因子（懒加载入库；后/前复权合成；降级不复权）
   app/backtest/       vectorbt 回测引擎（信号/指标纯 pandas，六大经典策略）
   app/backtest_api.py 回测 API（策略/区间/撮合模式/成本，降级 200 约定）
+  app/boll_ladder.py  BOLL 梯度回测引擎（2026-12-03 四十二轮：下轨梯买 +
+                      上穿中轨加仓 + 上轨清仓；纯 NumPy 单遍多方案——
+                      BOLL 只算一次逐方案复用，5500 只 × 6 方案分钟级；
+                      next_open 撮合/整手取整/单边费率/可选止损/第 2 梯
+                      再跌 X% 节流；轮次池期望 EV + 波动/回撤/夏普/卡玛
+                      全市场聚合，退市股对照组；三表 boll_ladder_run/
+                      _summary/_row 进启动清单；同参指纹回看，单股复盘
+                      按需现算不落库）
+  app/boll_ladder_api.py BOLL 梯度回测 API（POST runs 400/409 前置校验、
+                      defaults 常量直出、详情/分页明细/单股复盘/取消/
+                      CSV 导出，排序白名单 + 降级 200 约定；运行中进
+                      NAS 部署守门 busy_check 防误杀）
   app/dca_store.py    定投止盈回测快照存储（fund_dca_result / fund_dca_meta 两表 +
                       fund_dca_tp_result / fund_dca_tp_rounds / fund_dca_tp_meta
                       多阈值三表（5%~40% 八档 × 定投方式 method 维度，
@@ -302,6 +314,17 @@ frontend/           Vue3 + Vite 前端
                       1997/2001 两危机仅上证线并注明；危机区间与事件为
                       人工知识硬编码（backend/app/market_crises.py CRISES，
                       scratch/crises_verify.py 可复核））；
+                      「BOLL 梯度回测」子页（/data/boll-ladder，侧栏「定投
+                      计划」下方，独立组件 frontend/src/BollLadderView.vue，
+                      2026-12-03：全市场「下轨梯买+上穿中轨加仓+上轨清仓」
+                      多方案横向对比——参数/方案编辑器（默认 6 组配比矩阵
+                      +自定义 ≤12 组）、启动-进度-取消（3s 轮询）、历史
+                      run 回看（?run= 深链接）、方案对比总表（期望 EV/胜率/
+                      盈亏比/波动/回撤 P90/夏普/卡玛等 20+ 指标列，每列
+                      最优高亮）+ 期望柱状图与收益×回撤×波动散点、个股
+                      明细（服务端分页/排序/搜索/退市过滤/CSV 导出）、
+                      单股复盘弹窗（BOLL 三轨+买卖点标记+净值/回撤）；
+                      数据链路见 app/boll_ladder*.py）；
                       「设置」顶级页（/settings，侧栏第 6 项：应用级设置——
                       回测年化运作期限下限（天）数字输入 + 保存，非法值
                       前端拦截/后端 400、保存成功提示「下一次回测生效」；

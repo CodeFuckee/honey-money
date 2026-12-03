@@ -13,6 +13,7 @@ worker 可能正在跑，重启 backend 不得误标它的活运行行（这正�
 """
 
 from . import backtest_full
+from . import boll_ladder
 from . import dca_distributed
 from . import dca_store
 from . import index_store
@@ -20,6 +21,7 @@ from . import settings_store
 from .crawler.fund_store import FundStore
 from .crawler.store import Store
 from .task_runtime import TaskRuntime
+from .task_store import TaskStore
 
 
 def run_schema_inits(connect, task_store=None, dsn: str | None = None,
@@ -36,6 +38,7 @@ def run_schema_inits(connect, task_store=None, dsn: str | None = None,
         ("任务运行态表", (runtime or TaskRuntime(dsn, connect=connect)).ensure_schema),
         ("基金表", FundStore().init_schema),
         ("全量回测表", backtest_full.ensure_schema),
+        ("BOLL梯度回测表", boll_ladder.ensure_schema),
         # （旧口径表 fund_dca_result/rounds 已退役——2026-11-26 二十二轮
         #  单一数据源，启动清单不再建表；生产旧表由运维 DROP）
         ("多阈值回测表", dca_store.ensure_tp_schema),
@@ -77,6 +80,10 @@ def cleanup_interrupted_runs(connect, dsn: str | None = None,
         backtest_full.mark_interrupted_on_startup()
     except Exception as exc:
         print(f"[startup] 全量回测中断标记失败（表未建好时跳过）: {exc}")
+    try:
+        boll_ladder.mark_interrupted_on_startup()
+    except Exception as exc:
+        print(f"[startup] BOLL梯度回测中断标记失败（表未建好时跳过）: {exc}")
     try:
         with connect(dsn) as conn:
             n = Store().mark_interrupted_on_startup(conn)

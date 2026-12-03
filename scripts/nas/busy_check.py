@@ -47,8 +47,12 @@ _SQL_TASK_RUNTIME = ("SELECT 1 FROM task_runtime "
 _SQL_CRAWL_RUN = "SELECT 1 FROM crawl_run WHERE finished_at IS NULL LIMIT 1"
 _SQL_FULL_RUN = ("SELECT 1 FROM backtest_full_run "
                  "WHERE status IN ('running','canceling') LIMIT 1")
+_SQL_BOLL_RUN = ("SELECT 1 FROM boll_ladder_run "
+                 "WHERE status IN ('running','canceling') LIMIT 1")
 
 if __name__ == "__main__":
     crawl = [q(_SQL_TASK_RUNTIME), q(_SQL_CRAWL_RUN)]
-    full = [q(_SQL_FULL_RUN)]
+    # BOLL 梯度回测与教学页全量回测同在 backend 进程内跑——运行中同样
+    # 延后重建 backend（表不存在的旧库视为确认空闲）
+    full = [q(_SQL_FULL_RUN), q(_SQL_BOLL_RUN)]
     print(busy(crawl), busy(full))

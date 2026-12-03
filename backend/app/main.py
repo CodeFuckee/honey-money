@@ -24,6 +24,7 @@ from . import em_cookie
 from . import startup
 from .backtest_api import register_backtest_routes
 from .backtest_full_api import register_full_backtest_routes
+from .boll_ladder_api import register_boll_ladder_routes
 from .browse import fetch_fund_list, fetch_fund_navs, fetch_stock_bars, fetch_stock_basic, fetch_stock_list
 from .crawl_stats import fetch_crawl_stats
 from .dca_api import register_fund_dca_routes
@@ -209,6 +210,7 @@ def create_app(*, scheduler: TaskScheduler | None = None,
                          connect=connect)
     register_backtest_routes(app)
     register_full_backtest_routes(app)
+    register_boll_ladder_routes(app)
     register_fund_dca_routes(app)
     register_dca_plan_route(app)
     register_market_routes(app)
