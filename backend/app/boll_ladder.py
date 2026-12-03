@@ -1172,6 +1172,13 @@ async def execute_run(run_id: int, spec: dict) -> None:
                         "win_rate": m["win_rate"],
                         "expectancy": m["expectancy"],
                         "buyhold_return": m["buyhold_return"],
+                        # 轮次明细仅内存传递供 aggregate_scheme_summary
+                        # 聚合轮次池（EV/胜率）——不落库（insert_rows 取
+                        # 具名列，多余 key 无影响）；run 3 生产实证漏带
+                        # 该字段致轮次池全空
+                        "rounds_rets": m["rounds_rets"],
+                        "rounds_days": m["rounds_days"],
+                        "stop_loss_count": m["stop_loss_count"],
                         "reason": None})
                 bm = out["benchmark"]
                 if bm["total_return"] is not None:

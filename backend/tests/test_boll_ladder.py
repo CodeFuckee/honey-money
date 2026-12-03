@@ -498,6 +498,69 @@ class TestRunStockAndAggregate:
         assert s["expectancy"] is None
         assert s["mean_total_return"] is None
 
+    def test_execute_run_worker_carries_rounds_into_summaries(self):
+        """run 3 生产实证：worker 构造的落库行漏带 rounds_rets/rounds_days
+        → 聚合层轮次池全空（EV/胜率 null）。回归锚：execute_run 全链路
+        （mock universe/行情/落库）产出的 summaries 必须带非空轮次池。"""
+        import asyncio
+
+        # 恒定人工轨道（mock compute_boll）+ 已验证的触发序列（每 8 根
+        # 一轮：破下轨买 → 上穿中轨加 → 破上轨清仓），确定性产生多轮次。
+        # 该测试只验 worker→聚合接缝（轮次明细必须进 summaries），
+        # 不依赖真实 BOLL 形态（真实锯齿波在滚动 2σ 带宽内反而穿不出）。
+        one_round = [9.8, 8.6, 9.5, 10.4, 9.9, 10.4, 11.5, 9.8]
+        closes = np.array(one_round * 4, dtype=float)
+        n = closes.size
+        opens = np.roll(closes, 1) * 0.995
+        opens[0] = closes[0]
+        opens = np.where(opens <= 0, closes * 0.99, opens)
+        idx = pd.bdate_range("2024-01-02", periods=n)
+        bars = {k: pd.DataFrame({"000001": v}, index=idx) for k, v in
+                (("open", opens), ("high", closes * 1.02),
+                 ("low", closes * 0.98), ("close", closes),
+                 ("volume", np.full(n, 1e6)))}
+        captured = {}
+
+        async def scenario():
+            saved = (bl._load_universe, bl._load_bars_chunk,
+                     bl.insert_rows, bl.update_progress, bl.compute_boll)
+            bl._load_universe = lambda rid, spec: (
+                [{"code": "000001", "name": "平安银行", "delisted": False}], 0)
+            bl._load_bars_chunk = lambda codes, spec: {"bars": bars,
+                                                       "factors": None}
+            const = (np.full(n, 10.0), np.full(n, 11.0),
+                     np.full(n, 9.0), np.full(n, 0.5))
+            bl.compute_boll = lambda c, window, alpha: const
+            calls = []
+
+            def fake_insert(run_id, rows, summaries, benchmark):
+                calls.append(summaries)
+
+            bl.insert_rows = fake_insert
+            bl.update_progress = lambda rid, done, failed: None
+            try:
+                await bl.execute_run(9, {
+                    "range": "1y", "window": 5, "alpha": 2.0,
+                    "drop_step_pct": 0.05, "stop_loss_pct": 0.0,
+                    "exec_mode": "next_open", "commission": 0.0,
+                    "sell_tax": 0.0, "adjust": False,
+                    "filters": bl.DEFAULT_FILTERS,
+                    "schemes": bl.DEFAULT_SCHEMES[:1]})
+            finally:
+                (bl._load_universe, bl._load_bars_chunk,
+                 bl.insert_rows, bl.update_progress,
+                 bl.compute_boll) = saved
+            assert calls, "insert_rows 未被调用"
+            return calls[-1]
+
+        summaries = asyncio.run(scenario())
+        assert len(summaries) == 1
+        s = summaries[0]
+        assert s["stock_count"] == 1
+        assert s["total_rounds"] > 0, "轮次池为空——worker 行漏带 rounds_rets"
+        assert s["expectancy"] is not None
+        assert s["win_rate"] is not None
+
 
 # -------------------------------------------- 5. 指纹、SQL 与 API 契约 ----
 
