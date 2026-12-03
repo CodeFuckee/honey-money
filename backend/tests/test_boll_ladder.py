@@ -368,6 +368,43 @@ class TestSimulateBollLadder:
         # 严格 JSON 可序列化（无 NaN/Inf）
         json.dumps(res, allow_nan=False)
 
+    def test_delisted_trailing_nan_never_poisons_outputs(self):
+        """退市股尾部 NaN 收盘（bugs 台账 2026-10-12 同款数据形态，run 2
+        生产实证 NaN bug）：buyhold_return/benchmark/equity 逐位无 NaN，
+        benchmark 用末有效价口径、持仓无价日按最后有效收盘估值。"""
+        n = 12
+        dates = _dates(n)
+        c = [10.0, 9.5, 9.0, 8.6, 9.5, 10.4, 9.9, 10.4, 11.5,
+             np.nan, np.nan, np.nan]          # idx=9 起退市无价
+        o = np.array([9.8, 9.8, 10.3, 9.0, 8.5, 9.6, 10.5, 10.0, 10.6,
+                      np.nan, np.nan, np.nan])
+        closes = np.array(c, dtype=float)
+        mid, upper, lower, sd = (np.full(n, 10.0), np.full(n, 11.0),
+                                 np.full(n, 9.0), np.full(n, 0.5))
+        res = bl.simulate_boll_ladder(
+            dates, o, closes, mid, upper, lower, sd,
+            scheme=_scheme(w1=0.5, w2=0.0, wm=0.5),
+            exec_mode="next_open", commission=0.0, sell_tax=0.0)
+        # buyhold 用末有效价（idx=8 close=11.5 / 首有效 10.0）
+        assert math.isclose(res["buyhold_return"], 11.5 / 10.0 - 1.0,
+                            rel_tol=1e-9)
+        json.dumps(res, allow_nan=False)
+
+        out = bl.run_stock_all_schemes(
+            dates, o, closes, schemes=bl.DEFAULT_SCHEMES[:1],
+            window=5, alpha=2.0, drop_step_pct=0.05, stop_loss_pct=0.0)
+        json.dumps(out, allow_nan=False)   # benchmark 无 NaN（退市尾部截断）
+        assert out["benchmark"]["total_return"] is not None
+
+    def test_json_safe_strips_nan_recursively(self):
+        dirty = {"a": float("nan"), "b": [1.0, float("inf"), {"c": float("nan")}],
+                 "d": "x", "e": None}
+        cleaned = bl._json_safe(dirty)
+        assert cleaned["a"] is None
+        assert cleaned["b"][1] is None and cleaned["b"][2]["c"] is None
+        assert cleaned["d"] == "x" and cleaned["e"] is None
+        json.dumps(cleaned, allow_nan=False)
+
 
 # -------------------------------------------- 4. 单遍多方案与市场聚合 ----
 

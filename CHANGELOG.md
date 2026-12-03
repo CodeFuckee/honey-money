@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### Fixed
+- **BOLL 梯度回测退市股 NaN 污染落库（2026-12-03 真实全市场 run 2 生产实证）**：
+  退市股尾部 NaN 收盘价沿三条通道污染输出——① benchmark `closes[-1]` 取到
+  NaN → `mean_total_return=NaN` → PG jsonb 拒绝 NaN 字面量整场 failed；
+  ② `buyhold_return` 同款分母/分子通道；③ 卖出信号成交在退市日（开盘与
+  收盘均 NaN）→ 成交价 NaN 传播进 cash。修复：benchmark 与买入持有对照
+  统一改**有效价段口径**（首末有效收盘，退市尾部截断）；`_safe_price`
+  无价返回 None=无法成交（买入跳过、清仓持仓保留待后续信号）；估值锚改
+  最后有效收盘；存储层 `_json_safe` 递归清洗 NaN/Inf→null 防线。+2 回归
+  测试（退市尾部 NaN 逐位断言 + `_json_safe` 清洗锚），全量 1130 passed。
+
 ### Added
 - **BOLL 梯度回测页（2026-12-03 四十二轮，`/data/boll-ladder`）**：全市场 A 股
   「下轨梯买 + 上穿中轨加仓 + 上轨清仓」策略回测与多方案横向对比——

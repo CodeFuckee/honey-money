@@ -246,9 +246,14 @@ def compute_boll(close: np.ndarray, window: int = 20,
 
 # ------------------------------------------------- 纯函数：单股状态机 ----
 
-def _safe_price(o: float, c: float) -> float:
-    """成交价容错：开盘价缺失/非正回落收盘价（新浪源脏 0/NaN 行）。"""
-    return o if (o is not None and np.isfinite(o) and o > 0) else c
+def _safe_price(o: float, c: float) -> float | None:
+    """成交价容错：开盘价缺失/非正回落收盘价（新浪源脏 0/NaN 行）；
+    两候选都无效（停牌/退市日无价）返回 None=无法成交，调用方跳过。"""
+    if o is not None and np.isfinite(o) and o > 0:
+        return float(o)
+    if c is not None and np.isfinite(c) and c > 0:
+        return float(c)
+    return None
 
 
 def simulate_boll_ladder(dates: list[str], opens: np.ndarray,
@@ -289,7 +294,10 @@ def simulate_boll_ladder(dates: list[str], opens: np.ndarray,
     def _buy(idx: int, weight: float, kind: str):
         nonlocal cash, shares, invested_cost, last_low_price, round_start_idx
         price = _safe_price(opens[idx], closes[idx]) \
-            if exec_mode == "next_open" else closes[idx]
+            if exec_mode == "next_open" else \
+            _safe_price(None, closes[idx])
+        if price is None:
+            return                      # 成交日无价（停牌/退市）→ 无法成交
         # 成本价按含费口径（真实现金支出）——止损锚与买入含费一致
         cost_price = price * (1.0 + commission)
         budget = round_start_idx is None and cash or cash  # 轮内现金即预算
@@ -319,7 +327,10 @@ def simulate_boll_ladder(dates: list[str], opens: np.ndarray,
         nonlocal low2_done, stop_loss_count, rounds_rets, rounds_days
         nonlocal round_start_idx
         price = _safe_price(opens[idx], closes[idx]) \
-            if exec_mode == "next_open" else closes[idx]
+            if exec_mode == "next_open" else \
+            _safe_price(None, closes[idx])
+        if price is None:
+            return                      # 成交日无价 → 持仓保留待后续信号
         gross = shares * price * (1.0 - commission - sell_tax)
         if shares <= 0:
             return
@@ -341,13 +352,20 @@ def simulate_boll_ladder(dates: list[str], opens: np.ndarray,
                        "cash_after": round(cash, 2),
                        "position_value": 0.0})
 
+    last_valid_px = float("nan")   # 估值锚：停牌/退市无价日按最后有效收盘标记
     for i in range(n):
         c_i = closes[i]
-        if not np.isfinite(c_i) or c_i <= 0:
-            equity_curve[i] = cash + shares * (c_i if np.isfinite(c_i) and c_i > 0
-                                               else 1.0)
+        if np.isfinite(c_i) and c_i > 0:
+            last_valid_px = c_i
+        else:
+            equity_curve[i] = cash + shares * (last_valid_px
+                                               if np.isfinite(last_valid_px)
+                                               else 0.0)
+            in_pos_flags[i] = shares > 0
             continue
-        price_now = _safe_price(opens[i], c_i)
+        price_now = _safe_price(opens[i], c_i)   # None 时下方按收盘标记
+        if price_now is None:
+            price_now = c_i
         # ---- 信号（基于 T 日收盘与 T 日轨道，优先级：卖出 > 止损 > 中轨加仓 > 下轨买入）----
         sig = None
         if np.isfinite(mid[i]) and np.isfinite(upper[i]) and np.isfinite(lower[i]):
@@ -434,9 +452,11 @@ def simulate_boll_ladder(dates: list[str], opens: np.ndarray,
 
     calmar = annual_return / mdd if mdd > 1e-9 else None
     exposure = float(in_pos_flags.mean()) if n else 0.0
-    bh_ret = float(closes[-1] / closes[
-        np.argmax(np.isfinite(closes) & (closes > 0))]) - 1.0 \
-        if np.any(np.isfinite(closes) & (closes > 0)) else None
+    # 买入持有对照：同 benchmark 口径用有效价段（closes[-1] 在退市股尾部
+    # 是 NaN，会污染 buyhold_return 并在落库时炸 jsonb——run 2 生产实证）
+    valid_px = closes[np.isfinite(closes) & (closes > 0)]
+    bh_ret = float(valid_px[-1] / valid_px[0]) - 1.0 \
+        if valid_px.size else None
 
     out = {
         "status": "ok",
@@ -490,13 +510,15 @@ def run_stock_all_schemes(dates: list[str], opens: np.ndarray,
             drop_step_pct=drop_step_pct, stop_loss_pct=stop_loss_pct,
             exec_mode=exec_mode, commission=commission, sell_tax=sell_tax,
             include_series=include_series)
-    # 买入持有基准（首有效收盘买入）
+    # 买入持有基准（首有效收盘买入）。统计只用有效价段——退市股尾部 NaN
+    # 直接截断（退市后无价，存续期止于末有效日）：closes[-1] 是 NaN 时
+    # 会污染 bh/dd/std 并在落库时被 PG jsonb 拒绝（run 2 生产实证 NaN bug）
     valid = np.isfinite(closes) & (closes > 0)
     if valid.any():
         first = closes[valid][0]
-        bh = closes[-1] / first - 1.0
-        nav = closes / first
-        nav = nav / nav[np.argmax(valid)]
+        px = closes[valid]
+        bh = px[-1] / first - 1.0
+        nav = px / first
         peak = np.maximum.accumulate(nav)
         dd = (peak - nav) / peak
         r = np.diff(nav)
@@ -633,6 +655,18 @@ def aggregate_scheme_summary(scheme: dict, rows: list[dict]) -> dict:
 
 
 # ------------------------------------------------------------ store ----
+
+def _json_safe(obj):
+    """递归清洗 NaN/Inf → None（PG jsonb 拒绝 NaN 字面量；防线——上游任何
+    未预见的 NaN 通道降级为 null 而非炸整场 run，run 2 生产实证）。"""
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
+
 
 def ensure_schema(conn) -> None:
     conn.cursor().execute(_DDL)
@@ -785,12 +819,12 @@ def insert_rows(run_id: int, rows: list[dict], summaries: list[dict],
                   s["mean_max_drawdown"], s["median_max_drawdown"],
                   s["p90_max_drawdown"], s["median_max_dd_days"],
                   s["mean_sharpe"], s["mean_calmar"], s["mean_exposure"],
-                  json.dumps(s["delisted"]) if s["delisted"] else None)
+                  json.dumps(_json_safe(s["delisted"])) if s["delisted"] else None)
                  for s in summaries])
         if benchmark is not None:
             cur.execute("UPDATE boll_ladder_run SET benchmark=%s"
                         " WHERE id=%s",
-                        (json.dumps(benchmark), run_id))
+                        (json.dumps(_json_safe(benchmark)), run_id))
         conn.commit()
 
 
@@ -801,7 +835,7 @@ def finish_run(run_id: int, status: str,
             "UPDATE boll_ladder_run SET status=%s, benchmark="
             "COALESCE(%s, benchmark), error=%s, finished_at=now()"
             " WHERE id=%s",
-            (status, json.dumps(benchmark) if benchmark else None,
+            (status, json.dumps(_json_safe(benchmark)) if benchmark else None,
              error, run_id))
         conn.commit()
     _CANCEL_FLAGS.discard(run_id)
