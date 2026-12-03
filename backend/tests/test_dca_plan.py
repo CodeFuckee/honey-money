@@ -545,3 +545,404 @@ class TestDeletedBuysEndpoints:
                        "fund_dca_plan_deleted_buys" in s for s in sqls)
         finally:
             monkeypatch.undo()
+
+
+# ===== 三十九轮：手动添加定投记录（manual_buys 引擎重放 + 建表/端点） =====
+
+class TestManualBuysSimulate:
+    def test_manual_buy_replaces_same_month_auto_buy(self):
+        """某月有手动记录时替代当月自动扣款（消耗当月，不重复自动扣款），
+        其他月份照常自动扣款；金额按手动录入折算份额。"""
+        g = np.full(80, 0.001)   # 2024-01-01 ~ 03-20
+        dates, adj = _series(g)
+        res = simulate(
+            dates, adj, take_profit=99.0, method="amount", amount=1000,
+            buy_day=10, record_buys=True,
+            manual_buys=[{"id": 1, "date": "2024-02-15", "amount": 1800.0}],
+        )
+        assert [b[0] for b in res["buy_events"]] == [
+            "2024-01-10", "2024-02-15", "2024-03-10"
+        ]
+        # 第 2 笔为手动记录（长度 7 含 id 与 input_date，金额 1800）
+        m_ev = res["buy_events"][1]
+        assert len(m_ev) == 7
+        assert m_ev[3] == pytest.approx(1800.0)
+        assert m_ev[5] == 1
+        assert m_ev[6] == "2024-02-15"
+        assert res["invested"] == pytest.approx(3800.0)
+
+    def test_manual_buy_in_start_month_consumes_kickoff(self):
+        """起始月有手动记录：不触发起始日自动 kickoff，且消耗 kickoff 资格
+        （次月落到 buy_day=10 而非次月 1 号）。"""
+        g = np.full(80, 0.001)
+        dates, adj = _series(g)
+        res = simulate(
+            dates, adj, take_profit=99.0, method="amount", amount=1000,
+            buy_day=10, not_before=pd.Timestamp("2024-01-02"),
+            record_buys=True,
+            manual_buys=[{"id": 2, "date": "2024-01-05", "amount": 1500.0}],
+        )
+        assert [b[0] for b in res["buy_events"]] == [
+            "2024-01-05", "2024-02-10", "2024-03-10"
+        ]
+        assert res["invested"] == pytest.approx(3500.0)
+
+    def test_manual_buy_before_start_included_in_replay(self):
+        """早于计划起始日 start 的手动记录一律纳入计划重放，且不消耗 start
+        所在月的 kickoff 首买资格。"""
+        g = np.full(100, 0.001)   # 2024-01-01 ~ 04-09
+        dates, adj = _series(g)
+        res = simulate(
+            dates, adj, take_profit=99.0, method="amount", amount=1000,
+            buy_day=10, not_before=pd.Timestamp("2024-03-02"),
+            record_buys=True,
+            manual_buys=[{"id": 3, "date": "2024-01-15", "amount": 2500.0}],
+        )
+        assert [b[0] for b in res["buy_events"]] == [
+            "2024-01-15", "2024-03-02"
+        ]
+        assert res["invested"] == pytest.approx(3500.0)
+
+    def test_manual_buy_multiple_same_month_and_same_day(self):
+        """同月及同日允许多笔手动记录，每笔独立折算并计入投入与份额。"""
+        g = np.full(65, 0.001)   # 2024-01-01 ~ 03-05
+        dates, adj = _series(g)
+        res = simulate(
+            dates, adj, take_profit=99.0, method="amount", amount=1000,
+            buy_day=10, record_buys=True,
+            manual_buys=[
+                {"id": 10, "date": "2024-02-05", "amount": 1200.0},
+                {"id": 11, "date": "2024-02-05", "amount": 800.0},
+                {"id": 12, "date": "2024-02-20", "amount": 500.0},
+            ],
+        )
+        feb_events = [b for b in res["buy_events"] if b[0].startswith("2024-02")]
+        assert len(feb_events) == 3
+        assert [b[5] for b in feb_events] == [10, 11, 12]
+        assert sum(b[3] for b in feb_events) == pytest.approx(2500.0)
+        # 1 月仍自动买 1000，2 月 3 笔手动合计 2500，总投入 3500
+        assert res["invested"] == pytest.approx(3500.0)
+
+    def test_manual_buy_non_trading_day_rolls_to_next_nav(self):
+        """非交易日（周末/节假日无净值）顺延至下一个净值日确认，保留
+        input_date 为原录入日。"""
+        # 仅工作日净值（2024-01-01 周一起 20 个工作日）
+        dates = pd.DatetimeIndex(pd.bdate_range("2024-01-01", periods=25))
+        adj = np.cumprod(1.0 + np.full(len(dates), 0.001))
+        # 2024-01-06 是周六 → 应顺延到 2024-01-08（周一）
+        res = simulate(
+            dates, adj, take_profit=99.0, method="amount", amount=1000,
+            buy_day=10, record_buys=True,
+            manual_buys=[{"id": 5, "date": "2024-01-06", "amount": 2000.0}],
+        )
+        assert len(res["buy_events"]) == 1
+        ev = res["buy_events"][0]
+        assert ev[0] == "2024-01-08"
+        assert ev[5] == 5
+        assert ev[6] == "2024-01-06"
+        assert ev[3] == pytest.approx(2000.0)
+
+    def test_manual_buy_overrides_skip_date_same_day(self):
+        """同日既在 skip_buy_dates 又有手动记录：仅跳过自动推演，手动记录照常生效。"""
+        g = np.full(40, 0.001)
+        dates, adj = _series(g)
+        res = simulate(
+            dates, adj, take_profit=99.0, method="amount", amount=1000,
+            buy_day=10, record_buys=True,
+            skip_buy_dates={"2024-01-10"},
+            manual_buys=[{"id": 6, "date": "2024-01-10", "amount": 2200.0}],
+        )
+        assert len(res["buy_events"]) == 1
+        assert res["buy_events"][0][0] == "2024-01-10"
+        assert res["buy_events"][0][3] == pytest.approx(2200.0)
+
+    def test_manual_buy_triggers_take_profit(self):
+        """手动买入计入持仓与现金流，上涨达止盈线时正常触发止盈。"""
+        g = np.zeros(40)
+        g[25] = 0.25   # 单日大涨 25% 越过 20% 止盈线
+        dates, adj = _series(g)
+        res = simulate(
+            dates, adj, take_profit=0.20, method="amount", amount=1000,
+            buy_day=10, not_before=pd.Timestamp("2024-02-01"),
+            record_buys=True,
+            manual_buys=[{"id": 8, "date": "2024-01-05", "amount": 2000.0}],
+        )
+        assert res["rounds"] == 1
+        assert res["round_events"][0][5] == pytest.approx(2000.0)
+        assert res["realized"] == pytest.approx(500.0, abs=0.1)
+
+    def test_manual_buys_none_or_empty_unchanged(self):
+        """缺省不变量：manual_buys=None 或 [] 与不传参数逐字节一致。"""
+        g = np.full(120, 0.002)
+        g[60] = 0.25
+        dates, adj = _series(g)
+        r0 = simulate(dates, adj, record_buys=True)
+        r1 = simulate(dates, adj, record_buys=True, manual_buys=None)
+        r2 = simulate(dates, adj, record_buys=True, manual_buys=[])
+        assert r0 == r1 == r2
+
+
+class TestBuildPlanManual:
+    def test_pending_manual_buy_after_latest_nav(self):
+        """晚于最新净值日的手动记录（T+1 滞后）：展示在 buys 并标
+        manual=True, pending=True, nav=None, shares=None；消耗当月，
+        pending_buy 置 None，next_buy_date 推进到下月 buy_day。"""
+        nav = _nav_frame(np.full(120, 0.001))   # 2024-01-01 ~ 2024-04-29
+        out = dca_plan.build_plan(
+            nav, "测试沪深300指数增强A", "指数型-股票",
+            method="dd_ladder", tp=0.20, base=1000, buy_day=10,
+            start="2024-05-01",
+            manual_buys=[{"id": 7, "date": "2024-05-05", "amount": 2000.0}],
+        )
+        assert len(out["buys"]) == 1
+        b = out["buys"][0]
+        assert b["date"] == "2024-05-05"
+        assert b["amount"] == pytest.approx(2000.0)
+        assert b["nav"] is None
+        assert b["shares"] is None
+        assert b["manual"] is True
+        assert b["pending"] is True
+        assert b["id"] == 7
+        assert out["pending_buy"] is None
+        assert out["next_buy_date"] == "2024-06-10"
+        assert out["state"]["invested"] in (0.0, None)
+
+    def test_pending_manual_buy_replaces_cur_month_auto(self):
+        """最新净值在月中（如 01-20），用户补录本月更晚日期（01-25 待净值）：
+        消耗 1 月，不生成 01-05 的自动 kickoff 买入，buys 仅含待净值手动行。"""
+        nav = _nav_frame(np.full(20, 0.001))   # 2024-01-01 ~ 2024-01-20
+        out = dca_plan.build_plan(
+            nav, "测试A", "指数型-股票",
+            method="amount", tp=0.99, base=1000, buy_day=10,
+            start="2024-01-05",
+            manual_buys=[{"id": 9, "date": "2024-01-25", "amount": 1500.0}],
+        )
+        assert len(out["buys"]) == 1
+        assert out["buys"][0]["date"] == "2024-01-25"
+        assert out["buys"][0]["pending"] is True
+        assert out["buys"][0]["manual"] is True
+        assert out["pending_buy"] is None
+        assert out["next_buy_date"] == "2024-02-10"
+
+    def test_confirmed_manual_buy_in_build_plan(self):
+        """已有净值的手动记录在 build_plan 中标 manual=True, pending=False，
+        折算份额并计入当前轮 invested/value，manual_buys 列表回显。"""
+        nav = _nav_frame(np.full(100, 0.001))   # 2024-01-01 ~ 04-09
+        out = dca_plan.build_plan(
+            nav, "测试A", "指数型-股票",
+            method="amount", tp=0.99, base=1000, buy_day=10,
+            start="2024-01-01",
+            manual_buys=[{"id": 4, "date": "2024-02-15", "amount": 2000.0}],
+        )
+        assert [b["date"] for b in out["buys"]] == [
+            "2024-01-01", "2024-02-15", "2024-03-10"
+        ]
+        m_row = out["buys"][1]
+        assert m_row["manual"] is True
+        assert m_row["pending"] is False
+        assert m_row["id"] == 4
+        assert m_row["nav"] is not None and m_row["shares"] > 0
+        assert out["buys"][0]["manual"] is False
+        assert out["state"]["invested"] == pytest.approx(4000.0, abs=0.02)
+        assert out["manual_buys"] == [
+            {"id": 4, "date": "2024-02-15", "amount": 2000.0}
+        ]
+
+    def test_weekend_manual_buy_preserves_input_date(self):
+        """非交易日手动买入在 build_plan 中顺延至下一净值日并保留 input_date。"""
+        dates = pd.bdate_range("2024-01-01", periods=25)
+        unit = np.cumprod(1.0 + np.full(len(dates), 0.001))
+        nav = pd.DataFrame({
+            "code": "000311", "nav_date": dates, "unit_nav": unit,
+            "accum_nav": unit, "pct_chg": np.full(len(dates), 0.1),
+        })
+        out = dca_plan.build_plan(
+            nav, "测试A", "指数型-股票",
+            method="amount", tp=0.99, base=1000, buy_day=10,
+            start="2024-01-01",
+            manual_buys=[{"id": 12, "date": "2024-01-06", "amount": 1500.0}],
+        )
+        assert len(out["buys"]) == 1
+        assert out["buys"][0]["date"] == "2024-01-08"
+        assert out["buys"][0]["input_date"] == "2024-01-06"
+        assert out["buys"][0]["manual"] is True
+        assert out["buys"][0]["pending"] is False
+
+
+class _ManualConn:
+    """手动买入表的最小连接桩：内存列表模拟 INSERT RETURNING / DELETE / SELECT。"""
+
+    def __init__(self):
+        self.rows = []   # list of (id, code, buy_date, amount)
+        self.next_id = 1
+        self.executed = []
+        self._fetch_one = None
+        self._fetch_all = []
+
+    def commit(self):
+        pass
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        self._fetch_one = None
+        self._fetch_all = []
+        if "INSERT INTO fund_dca_plan_manual_buys" in sql and params:
+            rid = self.next_id
+            self.next_id += 1
+            self.rows.append((rid, params[0], params[1], float(params[2])))
+            self._fetch_one = (rid,)
+        elif sql.startswith("DELETE FROM fund_dca_plan_manual_buys") and params:
+            rid, code = params
+            self.rows = [r for r in self.rows
+                         if not (r[0] == rid and r[1] == code)]
+        elif ("FROM fund_dca_plan_manual_buys" in sql
+              and sql.lstrip().startswith("SELECT")):
+            code = params[0]
+            matched = [r for r in self.rows if r[1] == code]
+            matched.sort(key=lambda r: (r[2], r[0]))
+            self._fetch_all = [(r[0], r[2], r[3]) for r in matched]
+
+    def fetchone(self):
+        return self._fetch_one
+
+    def fetchall(self):
+        return self._fetch_all
+
+
+class TestManualBuysEndpoints:
+    def test_add_then_delete_manual_buy(self, monkeypatch):
+        """POST manual-buy 写入并回显全部手动记录；POST delete-manual-buy
+        按 id 移除且重复删幂等。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _ManualConn()
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+
+        r1 = client.post("/api/funds/dca/plan/manual-buy",
+                         json={"code": "000311", "date": "2026-12-03",
+                               "amount": 1800})
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["status"] == "up"
+        assert b1["item"] == {"id": 1, "date": "2026-12-03", "amount": 1800.0}
+        assert b1["manual_buys"] == [b1["item"]]
+
+        # 同日再加一笔（支持同日多笔）
+        r2 = client.post("/api/funds/dca/plan/manual-buy",
+                         json={"code": "000311", "date": "2026-12-03",
+                               "amount": 500})
+        assert r2.status_code == 200
+        assert len(r2.json()["manual_buys"]) == 2
+
+        # 删除第一笔
+        r3 = client.post("/api/funds/dca/plan/delete-manual-buy",
+                         json={"code": "000311", "id": 1})
+        assert r3.status_code == 200
+        assert r3.json()["manual_buys"] == [
+            {"id": 2, "date": "2026-12-03", "amount": 500.0}
+        ]
+        # 重复删除幂等
+        r4 = client.post("/api/funds/dca/plan/delete-manual-buy",
+                         json={"code": "000311", "id": 1})
+        assert r4.status_code == 200
+        assert len(r4.json()["manual_buys"]) == 1
+
+    def test_manual_buy_validations(self):
+        """400 校验：非法 code/date/amount（0、负数、超大、NaN、非数）及删除
+        非法 id。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        client = TestClient(app)
+        for body in (
+            {"code": "abc", "date": "2026-12-03", "amount": 1000},
+            {"code": "000311", "date": "", "amount": 1000},
+            {"code": "000311", "date": "not-a-date", "amount": 1000},
+            {"code": "000311", "date": "2026-12-03", "amount": 0},
+            {"code": "000311", "date": "2026-12-03", "amount": -500},
+            {"code": "000311", "date": "2026-12-03", "amount": 100_000_001},
+            {"code": "000311", "date": "2026-12-03", "amount": "abc"},
+            {"code": "000311", "date": "2026-12-03"},
+        ):
+            r = client.post("/api/funds/dca/plan/manual-buy", json=body)
+            assert r.status_code == 400, (body, r.status_code)
+
+        for body in (
+            {"code": "abc", "id": 1},
+            {"code": "000311", "id": 0},
+            {"code": "000311", "id": -3},
+            {"code": "000311", "id": "abc"},
+            {"code": "000311", "id": True},
+            {"code": "000311"},
+        ):
+            r = client.post("/api/funds/dca/plan/delete-manual-buy", json=body)
+            assert r.status_code == 400, (body, r.status_code)
+
+    def test_manual_buy_ensure_ddl_executed(self, monkeypatch):
+        """首次使用幂等建表：CREATE TABLE IF NOT EXISTS 在写入前执行。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _ManualConn()
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+        client.post("/api/funds/dca/plan/manual-buy",
+                    json={"code": "000311", "date": "2026-12-03",
+                          "amount": 1000})
+        sqls = [s for s, _ in store.executed]
+        assert any("CREATE TABLE IF NOT EXISTS fund_dca_plan_manual_buys" in s
+                   for s in sqls)
+
+    def test_manual_buy_dead_dsn_returns_200_down(self):
+        """死 DSN → 200 status=down（降级契约同族）。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.config as cfg
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        prev = cfg.DATABASE_URL
+        cfg.DATABASE_URL = DEAD_DSN
+        try:
+            client = TestClient(app)
+            r1 = client.post("/api/funds/dca/plan/manual-buy",
+                             json={"code": "000311", "date": "2026-12-03",
+                                   "amount": 1000})
+            assert r1.status_code == 200
+            assert r1.json()["status"] == "down"
+            r2 = client.post("/api/funds/dca/plan/delete-manual-buy",
+                             json={"code": "000311", "id": 1})
+            assert r2.status_code == 200
+            assert r2.json()["status"] == "down"
+        finally:
+            cfg.DATABASE_URL = prev
+
+    def test_manual_buy_routes_registered_in_main(self):
+        from app.main import create_app
+        from fastapi.testclient import TestClient
+        client = TestClient(create_app())
+        paths = {r.path for r in client.app.routes}
+        assert "/api/funds/dca/plan/manual-buy" in paths
+        assert "/api/funds/dca/plan/delete-manual-buy" in paths
+

@@ -1576,8 +1576,9 @@ const dcaPlanBuys = computed(() => {
   const body = dcaPlan.value.body
   if (!body || body.status !== 'up') return []
   const tps = body.tps || []
-  return (body.buys || []).map(b => ({
+  return (body.buys || []).map((b, idx) => ({
     ...b,
+    rowKey: b.manual ? `m-${b.id ?? idx}` : `a-${b.date}`,
     round: tps.filter(t => t.date < b.date).length + 1,
     multText: b.mult == null ? '—' : b.mult + '×',
   }))
@@ -1630,6 +1631,72 @@ async function restoreDcaPlanBuy(date) {
     await _postPlanBuyOp('restore-buy', date)
     dcaPlanBtOk.value = true
     dcaPlanBtNote.value = `已恢复 ${date} 的买入记录`
+  } catch (e) {
+    dcaPlanBtOk.value = false
+    dcaPlanBtNote.value = apiErrMsg(e)
+  }
+}
+// 手动添加/删除定投记录（2026-12-03 三十九轮：归属基金 code，替代当月
+// 自动推演；晚于最新净值日标「待净值」，待净值入库后自动生效）
+const dcaManualVisible = ref(false)
+const dcaManualDate = ref('')
+const dcaManualAmount = ref(1000)
+const dcaManualErr = ref('')
+const dcaManualSaving = ref(false)
+function _todayCstIso() {
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
+}
+function openDcaManualDialog() {
+  dcaManualDate.value = _todayCstIso()
+  const pendAmt = dcaPlan.value.body?.pending_buy?.amount
+  dcaManualAmount.value = pendAmt != null
+    ? Math.round(pendAmt)
+    : (dcaPlanBase.value || 1000)
+  dcaManualErr.value = ''
+  dcaManualVisible.value = true
+}
+async function submitDcaManualBuy() {
+  if (dcaManualSaving.value) return
+  const date = String(dcaManualDate.value || '').trim()
+  const amount = Number(dcaManualAmount.value)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    dcaManualErr.value = '请选择有效的买入日期'
+    return
+  }
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) {
+    dcaManualErr.value = '买入金额须为大于 0 且不超过 10,000,000 的数字'
+    return
+  }
+  dcaManualErr.value = ''
+  dcaManualSaving.value = true
+  try {
+    const r = await fetch('/api/funds/dca/plan/manual-buy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: dcaPlanCode.value, date, amount }),
+    })
+    const body = await apiJson(r)
+    if (body.status !== 'up') throw new Error(body.detail || `HTTP ${r.status}`)
+    dcaManualVisible.value = false
+    await loadDcaPlan()
+    dcaPlanBtOk.value = true
+    dcaPlanBtNote.value = `已添加 ${date} 手动定投记录（${fmt(amount)} 元），计划状态已重算`
+  } catch (e) {
+    dcaManualErr.value = apiErrMsg(e)
+  } finally {
+    dcaManualSaving.value = false
+  }
+}
+async function delDcaManualBuy(item) {
+  try {
+    const r = await fetch('/api/funds/dca/plan/delete-manual-buy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: dcaPlanCode.value, id: item.id }),
+    })
+    const body = await apiJson(r)
+    if (body.status !== 'up') throw new Error(body.detail || `HTTP ${r.status}`)
+    await loadDcaPlan()
+    dcaPlanBtOk.value = true
+    dcaPlanBtNote.value = `已删除 ${item.date} 的手动定投记录`
   } catch (e) {
     dcaPlanBtOk.value = false
     dcaPlanBtNote.value = apiErrMsg(e)
@@ -4839,26 +4906,41 @@ watch(
 
               <!-- 每期买入记录 -->
               <div class="card" style="padding: 14px 16px 18px; margin: 12px 0">
-                <h3 class="h2" style="margin: 0 0 8px">每期买入记录<span class="dc-hint" style="margin-left: 6px">{{ dcaPlanBuys.length }} 期 · 第 {{ dcaPlanStart }} 起投</span></h3>
-                <DataTable :value="dcaPlanBuys" paginator :rows="12" dataKey="date"
+                <div style="display: flex; align-items: center; justify-content: space-between; margin: 0 0 8px; gap: 8px; flex-wrap: wrap">
+                  <h3 class="h2" style="margin: 0">每期买入记录<span class="dc-hint" style="margin-left: 6px">{{ dcaPlanBuys.length }} 期 · 第 {{ dcaPlanStart }} 起投</span></h3>
+                  <button class="src-seg-btn" @click="openDcaManualDialog">+ 添加记录</button>
+                </div>
+                <DataTable :value="dcaPlanBuys" paginator :rows="12" dataKey="rowKey"
                   stripedRows size="small" v-if="dcaPlanBuys.length">
-                  <Column field="date" header="扣款日" style="width: 110px">
-                    <template #body="{ data }"><span class="mono">{{ data.date }}</span></template>
+                  <Column field="date" header="扣款日" style="width: 210px">
+                    <template #body="{ data }">
+                      <span class="mono">{{ data.date }}</span>
+                      <span v-if="data.manual" class="manual-tag"
+                        :title="data.input_date && data.input_date !== data.date ? `手动登记日 ${data.input_date}（非交易日顺延至下一净值日）` : '手动添加的实盘定投记录'">手动</span>
+                      <span v-if="data.pending" class="pending-tag"
+                        title="当日净值尚未入库（T+1 滞后），待净值更新后自动按当日净值折算份额">待净值</span>
+                    </template>
                   </Column>
-                  <Column field="nav" header="复权净值" style="width: 110px" bodyClass="num-col" />
+                  <Column field="nav" header="复权净值" style="width: 110px" bodyClass="num-col">
+                    <template #body="{ data }">{{ data.nav != null ? data.nav : '—' }}</template>
+                  </Column>
                   <Column field="multText" header="倍数" style="width: 90px" bodyClass="num-col" />
                   <Column field="amount" header="金额" style="width: 110px" bodyClass="num-col">
                     <template #body="{ data }">{{ fmt(data.amount) }} 元</template>
                   </Column>
                   <Column field="shares" header="份额" style="width: 130px" bodyClass="num-col">
-                    <template #body="{ data }">{{ fmtShares(data.shares) }}</template>
+                    <template #body="{ data }">{{ data.shares != null ? fmtShares(data.shares) : '—' }}</template>
                   </Column>
                   <Column field="round" header="轮次" style="width: 90px" bodyClass="num-col">
                     <template #body="{ data }">第 {{ data.round }} 轮</template>
                   </Column>
                   <Column header="操作" style="width: 72px">
                     <template #body="{ data }">
-                      <button class="detail-btn" title="这一期实际没有买入——删除后计划状态/轮次随之重算（可恢复）"
+                      <button v-if="data.manual" class="detail-btn"
+                        title="移除这条手动添加的定投记录（不会进入已删除期次列表）"
+                        @click="delDcaManualBuy(data)">删除</button>
+                      <button v-else class="detail-btn"
+                        title="这一期实际没有买入——删除后计划状态/轮次随之重算（可恢复）"
                         @click="delDcaPlanBuy(data.date)">删除</button>
                     </template>
                   </Column>
@@ -4871,8 +4953,36 @@ watch(
                       v-if="i < dcaPlan.body.deleted_buys.length - 1">、</span></template>
                   ——删除表示这一期实际没有买入，恢复表示该期已买入或撤销删除
                 </p>
-                <p class="note" v-else style="margin: 0">首期扣款后显示买入记录（净值披露有 T+1 滞后）。</p>
+                <p class="note" v-else-if="!dcaPlanBuys.length" style="margin: 0">首期扣款后显示买入记录（净值披露有 T+1 滞后）。</p>
               </div>
+
+              <!-- 手动添加定投记录弹窗（三十九轮） -->
+              <Dialog v-model:visible="dcaManualVisible" modal header="手动添加定投记录"
+                :style="{ width: '420px' }">
+                <div class="manual-form-row">
+                  <label for="dca-manual-date">买入日期</label>
+                  <input id="dca-manual-date" type="date" v-model="dcaManualDate"
+                    aria-label="买入日期" class="manual-input" />
+                </div>
+                <div class="manual-form-row">
+                  <label for="dca-manual-amount">买入金额（元）</label>
+                  <InputNumber v-model="dcaManualAmount" :min="0" :max="10000000"
+                    :maxFractionDigits="2" :useGrouping="false" size="small"
+                    inputId="dca-manual-amount" aria-label="买入金额"
+                    style="width: 100%" />
+                </div>
+                <p class="note" style="margin: 8px 0 0">
+                  按当日复权净值与计划费率（A 类申购一折）自动折算份额；非交易日顺延至下一净值日；当日净值尚未入库时标「待净值」，待入库后自动生效。同月允许多笔，并替代当月自动推演扣款。
+                </p>
+                <p class="note" v-if="dcaManualErr" role="alert"
+                  style="color: #da1e28; margin: 8px 0 0">{{ dcaManualErr }}</p>
+                <div class="manual-dialog-actions">
+                  <button class="detail-btn" :disabled="dcaManualSaving"
+                    @click="dcaManualVisible = false">取消</button>
+                  <button class="src-seg-btn" :disabled="dcaManualSaving"
+                    @click="submitDcaManualBuy">{{ dcaManualSaving ? '提交中…' : '确定添加' }}</button>
+                </div>
+              </Dialog>
 
               <!-- 止盈记录 -->
               <div class="card" style="padding: 14px 16px 18px; margin: 12px 0" v-if="(dcaPlan.body.tps || []).length">
@@ -6523,6 +6633,24 @@ body {
 .delisted-tag {
   display: inline-block; font-size: 11px; line-height: 1; padding: 4px 8px;
   background: #fff1f1; color: #a2191f; border: 1px solid #da1e28;
+}
+.manual-tag, .pending-tag {
+  display: inline-block; font-size: 11px; line-height: 1; padding: 2px 6px;
+  border-radius: 3px; margin-left: 6px; vertical-align: middle;
+}
+.manual-tag { background: #edf5ff; color: #0043ce; border: 1px solid #a6c8ff; }
+.pending-tag { background: #fff8e6; color: #615500; border: 1px solid #f1c21b; }
+.manual-form-row {
+  display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px;
+  font-size: 13px; color: var(--fg-2);
+}
+.manual-input {
+  height: 34px; padding: 4px 10px; font: inherit; font-size: 13px;
+  border: 1px solid var(--btn-border-color); border-radius: 4px;
+  background: var(--bg-1, #fff); color: var(--fg-1);
+}
+.manual-dialog-actions {
+  display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;
 }
 .browse-pager {
   display: flex; align-items: center; justify-content: center; gap: 18px;

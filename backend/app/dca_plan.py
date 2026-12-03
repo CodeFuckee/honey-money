@@ -17,6 +17,7 @@
 """
 
 import datetime as dt
+import math
 import re
 import time
 
@@ -46,10 +47,32 @@ CREATE TABLE IF NOT EXISTS fund_dca_plan_deleted_buys (
 """
 
 
+# 手动添加的买入记录（2026-12-03 三十九轮）：「这一天实际买了这么多钱」
+# 的事实记录，与方式/止盈线无关，同月/同日允许多笔；计划重放一律纳入
+# （不限 start），并替代当月自动推演扣款；晚于最新净值日标「待净值」。
+_MANUAL_DDL = """
+CREATE TABLE IF NOT EXISTS fund_dca_plan_manual_buys (
+  id         BIGSERIAL PRIMARY KEY,
+  code       VARCHAR(10) NOT NULL,
+  buy_date   DATE NOT NULL,
+  amount     DOUBLE PRECISION NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_fund_dca_plan_manual_buys_code_date
+  ON fund_dca_plan_manual_buys (code, buy_date, id);
+"""
+
+
 def _ensure_deleted_table(conn):
     """幂等建表（首次使用时调用）。"""
     with conn.cursor() as cur:
         cur.execute(_DELETED_DDL)
+
+
+def _ensure_manual_table(conn):
+    """幂等建手动买入表（首次使用时调用）。"""
+    with conn.cursor() as cur:
+        cur.execute(_MANUAL_DDL)
 
 
 def _load_deleted(conn, code: str) -> list[str]:
@@ -58,6 +81,19 @@ def _load_deleted(conn, code: str) -> list[str]:
         cur.execute("SELECT buy_date FROM fund_dca_plan_deleted_buys "
                     "WHERE code = %s ORDER BY buy_date", (code,))
         return [r[0].isoformat() for r in cur.fetchall()]
+
+
+def _load_manual(conn, code: str) -> list[dict]:
+    """该基金全部手动买入记录（日期升序、同日按 id 升序）。"""
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, buy_date, amount "
+                    "FROM fund_dca_plan_manual_buys "
+                    "WHERE code = %s ORDER BY buy_date, id", (code,))
+        return [{"id": int(r[0]),
+                 "date": (r[1].isoformat() if hasattr(r[1], "isoformat")
+                          else str(r[1])[:10]),
+                 "amount": round(float(r[2]), 2)}
+                for r in cur.fetchall()]
 
 
 # 历史模拟参考行（三十七轮补「止盈轮均月投入」）：轮次表该基金同方法同
@@ -87,12 +123,16 @@ def _mult_of(method: str, dd: float | None):
 
 def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
                method: str, tp: float, base: float, buy_day: int,
-               start: str, skip_buy_dates=None) -> dict:
+               start: str, skip_buy_dates=None,
+               manual_buys=None) -> dict:
     """从净值帧构建定投计划状态（端点与单测共用的纯计算层）。
 
     nav 需含 code/nav_date/unit_nav/accum_nav/pct_chg（_load_nav 输出）；
     start 为计划起始日（ISO 串）；skip_buy_dates 为手动删除的买入日期
-    （ISO 串集合，2026-12-02 三十七轮——该期不买入且消耗当月）。
+    （ISO 串集合，2026-12-02 三十七轮——该期不买入且消耗当月）；
+    manual_buys 为手动添加的买入记录列表 [{"id", "date", "amount"}]
+    （2026-12-03 三十九轮——一律纳入重放、替代当月自动扣款；晚于最新
+    净值日的记录标 pending=True 暂不折份额、待净值入库后自动生效）。
     返回见 fetch_dca_plan docstring。
     """
     dates, adj = prep_window(nav, None)
@@ -100,19 +140,54 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
     start_ts = pd.Timestamp(start)
     skip_set = ({pd.Timestamp(d).date() for d in skip_buy_dates}
                 if skip_buy_dates else None)
+    manual_norm = [
+        {"id": mb.get("id"),
+         "date": str(pd.Timestamp(mb["date"]).date()),
+         "amount": round(float(mb["amount"]), 2)}
+        for mb in (manual_buys or [])
+    ]
     res = simulate(dates, adj, fee, take_profit=tp, method=method,
                    amount=base, buy_day=buy_day,
                    not_before=start_ts, record_buys=True,
-                   skip_buy_dates=skip_set)
+                   skip_buy_dates=skip_set,
+                   manual_buys=manual_norm or None)
 
-    buys = [{"date": d, "nav": n, "mult": m, "amount": a, "shares": s}
-            for (d, n, m, a, s) in res["buy_events"]]
+    confirmed_buys = []
+    for ev in res["buy_events"]:
+        if len(ev) >= 7:
+            d, n, m, a, s, mid, inp = ev[:7]
+            confirmed_buys.append({
+                "date": d, "nav": n, "mult": m, "amount": a, "shares": s,
+                "manual": True, "id": mid, "pending": False,
+                "input_date": inp,
+            })
+        else:
+            d, n, m, a, s = ev
+            confirmed_buys.append({
+                "date": d, "nav": n, "mult": m, "amount": a, "shares": s,
+                "manual": False, "id": None, "pending": False,
+                "input_date": None,
+            })
+    end_date = dates[-1]
+    end_d = end_date.date()
+    pending_manuals = [
+        {"date": mb["date"], "nav": None,
+         "mult": round(mb["amount"] / base, 2),
+         "amount": mb["amount"], "shares": None,
+         "manual": True, "id": mb["id"], "pending": True,
+         "input_date": mb["date"]}
+        for mb in manual_norm
+        if pd.Timestamp(mb["date"]).date() > end_d
+    ]
+    buys = sorted(confirmed_buys + pending_manuals,
+                  key=lambda b: (b["date"], 1 if b["manual"] else 0,
+                                 b["id"] or 0))
     tps = [{"date": ev[0], "round_days": ev[1], "gap_days": ev[2],
             "profit": ev[3], "nav": ev[4], "invested": ev[5],
             "sub_fee": ev[6], "redeem_fee": ev[7], "net_profit": ev[8]}
            for ev in res["round_events"]]
 
-    # —— 当前轮进行中状态（flows 派生：上次止盈之后的买入 + 期末市值）——
+    # —— 当前轮进行中状态（flows 派生：上次止盈之后的已确认买入 + 期末市值）——
     last_tp_ts = pd.Timestamp(res["last_tp"]) if res["last_tp"] else None
     cur_invested = cur_value = cur_pr = None
     if last_tp_ts is not None:
@@ -122,7 +197,7 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
         cur_value = round(pos[-1], 2) if pos else 0.0
         if cur_invested > 0 and cur_value:
             cur_pr = round(cur_value / cur_invested - 1.0, 4)
-    elif res["rounds"] == 0 and buys:
+    elif res["rounds"] == 0 and confirmed_buys:
         # 从未止盈：整段就是一个进行中轮次——期末现金流即当前市值
         pos = [a for _, a in res["flows"] if a > 0]
         negs = [-a for _, a in res["flows"] if a < 0]
@@ -131,16 +206,16 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
         cur_pr = (round(cur_value / cur_invested - 1.0, 4)
                   if cur_invested > 0 and cur_value else None)
 
-    # —— 本月扣款预告（最新净值日所在月尚未买入、且未被手动删除时）——
-    deleted_months = ({pd.Timestamp(d).strftime("%Y-%m")
-                       for d in (skip_buy_dates or [])})
-    end_date = dates[-1]
-    last_buy_month = None
-    if buys:
-        last_buy_month = pd.Timestamp(buys[-1]["date"]).strftime("%Y-%m")
+    # —— 本月扣款预告（活动月尚未买入、未被删除、且无手动记录时）——
+    deleted_months = {pd.Timestamp(d).strftime("%Y-%m")
+                      for d in (skip_buy_dates or [])}
+    manual_months = {mb["date"][:7] for mb in manual_norm}
+    bought_months = {b["date"][:7] for b in buys}
+    consumed_months = deleted_months | manual_months | bought_months
     cur_month = end_date.strftime("%Y-%m")
+    ref_month = max(cur_month, start[:7])
     pending = None
-    if last_buy_month != cur_month and cur_month not in deleted_months:
+    if ref_month not in consumed_months:
         dd = float(adj[-1] / max(adj) - 1.0)   # 历史最高含当日（引擎同口径）
         mult = _mult_of(method, dd)
         pending = {"month": cur_month,
@@ -151,24 +226,28 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
                    "amount": (round(base * mult, 2) if mult is not None
                               else None)}
 
-    # —— 下一个扣款日：本月已被删除/已扣款 → 下月 buy_day 号；
-    # 尚无任何买入且起始月未被删除 → 计划首期（起始日）；
-    # 起始月被删除 → 下月 buy_day 号（跳过被删的首期）——
+    # —— 下一个扣款日：活动月已扣款/已删/有手动记录 → 下月 buy_day 号；
+    # 尚无任何买入且起始月未被消耗 → 计划首期（起始日）；
+    # 起始月已被消耗 → 下月 buy_day 号（跳过已消耗的首期）——
     if not buys:
-        if start[:7] in deleted_months:
+        if start[:7] in consumed_months:
             sy, sm = int(start[:4]), int(start[5:7])
             next_buy_date = (f"{sy + (sm == 12):04d}-{(sm % 12) + 1:02d}"
                              f"-{buy_day:02d}")
         else:
             next_buy_date = start
     else:
-        y, mth = end_date.year, end_date.month
-        cur_consumed = (last_buy_month == cur_month
-                        or cur_month in deleted_months)
-        next_y, next_m = (y, mth) if (end_date.day < buy_day
-                                      and not cur_consumed) \
-            else (y + (mth == 12), (mth % 12) + 1)
-        next_buy_date = f"{next_y:04d}-{next_m:02d}-{buy_day:02d}"
+        y, mth = int(ref_month[:4]), int(ref_month[5:7])
+        if (ref_month not in consumed_months
+                and (ref_month > cur_month or end_date.day < buy_day)):
+            if (ref_month == start[:7]
+                    and not any(b["date"] >= start for b in buys)):
+                next_buy_date = start
+            else:
+                next_buy_date = f"{y:04d}-{mth:02d}-{buy_day:02d}"
+        else:
+            next_y, next_m = y + (mth == 12), (mth % 12) + 1
+            next_buy_date = f"{next_y:04d}-{next_m:02d}-{buy_day:02d}"
 
     return {
         "fund": {"code": nav["code"].iloc[0], "name": name,
@@ -193,6 +272,7 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
         "buys": buys,
         "tps": tps,
         "deleted_buys": sorted(skip_buy_dates) if skip_buy_dates else [],
+        "manual_buys": manual_norm,
     }
 
 
@@ -235,7 +315,9 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
     def run():
         with psycopg.connect(dsn, connect_timeout=3) as conn:
             _ensure_deleted_table(conn)
+            _ensure_manual_table(conn)
             deleted = _load_deleted(conn, code_val)
+            manual = _load_manual(conn, code_val)
             basic = _load_basic(conn, [code_val])
             if code_val not in basic.index:
                 return {"status": "down",
@@ -248,9 +330,10 @@ def fetch_dca_plan(dsn: str, code: str, *, method: str = "dd_ladder",
         out = build_plan(nav, row["name"], row["fund_type"],
                          method=method_val, tp=tp_val, base=base_val,
                          buy_day=buy_day_val, start=start_val,
-                         skip_buy_dates=deleted)
+                         skip_buy_dates=deleted, manual_buys=manual)
         out["status"] = "up"
         out["deleted_buys"] = deleted
+        out["manual_buys"] = manual
         out["reference"] = None
         return out
 
@@ -444,5 +527,82 @@ def register_dca_plan_route(app):
         except Exception as exc:
             return {"status": "down", "detail": str(exc)}
         return {"status": "up", "code": code, "deleted": deleted}
+
+    @app.post("/api/funds/dca/plan/manual-buy")
+    def post_manual_buy(body: dict):
+        """手动添加定投买入记录（三十九轮）：body {code, date, amount}——
+        写入手动买入表；计划重放按该日复权净值+计划费率折算份额（非交易日
+        顺延至下一净值日、晚于最新净值日标待净值），并替代当月自动推演扣款。
+        与方式/止盈线无关（买了这笔是事实），同月/同日允许多笔。"""
+        body = body or {}
+        code = str(body.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            raise HTTPException(status_code=400, detail="code 须为 6 位数字")
+        try:
+            buy_date = dt.date.fromisoformat(str(body.get("date") or ""))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="date 须为 ISO 日期")
+        raw_amt = body.get("amount")
+        if isinstance(raw_amt, bool) or raw_amt is None:
+            raise HTTPException(status_code=400, detail="amount 须为正数")
+        try:
+            amount = float(raw_amt)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="amount 须为正数")
+        if not math.isfinite(amount) or amount <= 0 or amount > 10_000_000:
+            raise HTTPException(status_code=400,
+                                detail="amount 须在 (0, 10000000] 区间内")
+        amount = round(amount, 2)
+        try:
+            with psycopg.connect(config.DATABASE_URL, connect_timeout=3) as conn:
+                _ensure_manual_table(conn)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO fund_dca_plan_manual_buys "
+                        "(code, buy_date, amount) VALUES (%s, %s, %s) "
+                        "RETURNING id",
+                        (code, buy_date, amount))
+                    new_id = int(cur.fetchone()[0])
+                    conn.commit()
+                manual = _load_manual(conn, code)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            return {"status": "down", "detail": str(exc)}
+        return {"status": "up", "code": code,
+                "item": {"id": new_id, "date": buy_date.isoformat(),
+                         "amount": amount},
+                "manual_buys": manual}
+
+    @app.post("/api/funds/dca/plan/delete-manual-buy")
+    def post_delete_manual_buy(body: dict):
+        """删除一条手动添加的定投记录（按 id，幂等；不进入已删除自动期次表）。"""
+        body = body or {}
+        code = str(body.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            raise HTTPException(status_code=400, detail="code 须为 6 位数字")
+        raw_id = body.get("id")
+        if isinstance(raw_id, bool) or raw_id is None:
+            raise HTTPException(status_code=400, detail="id 须为正整数")
+        try:
+            rec_id = int(raw_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="id 须为正整数")
+        if rec_id <= 0 or str(rec_id) != str(raw_id).strip():
+            raise HTTPException(status_code=400, detail="id 须为正整数")
+        try:
+            with psycopg.connect(config.DATABASE_URL, connect_timeout=3) as conn:
+                _ensure_manual_table(conn)
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM fund_dca_plan_manual_buys "
+                                "WHERE id = %s AND code = %s",
+                                (rec_id, code))
+                    conn.commit()
+                manual = _load_manual(conn, code)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            return {"status": "down", "detail": str(exc)}
+        return {"status": "up", "code": code, "manual_buys": manual}
 
     return app

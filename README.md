@@ -113,7 +113,11 @@ backend/            Python 后端（FastAPI）
                       每月 N 号」计划——回撤峰值含计划前全史、首期=起始日
                       （kickoff）、费率口径 disc=A 类一折；响应当前轮
                       进行中状态/本月扣款预告/买入明细/止盈轮次/同策略
-                      全史回测参考；2026-12-02 三十五轮）+
+                      全史回测参考；配套 POST delete-buy/restore-buy 手动
+                      删除与恢复自动期次，及 POST manual-buy/delete-manual-buy
+                      手动添加与删除定投记录——按当日复权净值+一折费率折算、
+                      替代当月自动扣款、支持 T+1 待净值与非交易日顺延；
+                      2026-12-02~03 三十五~三十九轮）+
                       「截止上次止盈日（已落袋）」十二字段 full_last_tp(+_disc/_nom)/
                       full_cur_invested(+_disc/_nom)/full_cur_profit_rate(+_disc/_nom)/
                       full_cur_xirr(+_disc/_nom)（全史窗口，2026-12-01 三十二轮改

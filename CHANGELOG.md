@@ -23,6 +23,34 @@
   全量 1049 passed（6ac6d458）。
 
 ### Added
+- **计划页手动添加定投记录（2026-12-03 三十九轮）**：用户需求 `/data/dca-plan`
+  增加手动添加定投记录功能。落地：
+  - **引擎 `dca_backtest.py`**：`simulate`/`simulate_multi` 新增可选参数
+    `manual_buys`（`[{"id", "date", "amount"}]`）——一律纳入计划重放（不限
+    `not_before`、不受 `skip_buy_dates` 跳过），非交易日经 `searchsorted`
+    顺延至下一净值日确认并保留原录入日 `input_date`，同月/同日允许多笔，
+    按当日复权净值与计划费率折算份额并参与止盈检查；所在月份替代当月自动
+    推演扣款（同步消耗当月与起始月 kickoff 资格）；晚于最新净值日（T+1
+    滞后/未来日）仅消耗月份、份额待净值入库后生效；None/空列表行为逐字节
+    不变；
+  - **后端 `dca_plan.py`**：新表 `fund_dca_plan_manual_buys
+    (id BIGSERIAL PK, code, buy_date, amount, created_at)` + `(code, buy_date,
+    id)` 索引，幂等 `CREATE TABLE IF NOT EXISTS`（归属基金 code、跨方式/止盈线
+    共享）；新增 `POST /api/funds/dca/plan/manual-buy`（6 位 code / ISO date
+    / `0 < amount ≤ 10,000,000` 400 校验）与
+    `POST /api/funds/dca/plan/delete-manual-buy`（按 id 幂等删除，不进已删
+    自动期次表）；`build_plan` 合并已确认与「待净值」手动行（带 `manual`/
+    `id`/`pending`/`input_date`），待净值行不计当前轮市值但取消本月待扣预告
+    并推进 `next_buy_date`；
+  - **前端 `App.vue`**：买入记录卡片标题栏右侧新增「+ 添加记录」按钮与弹窗
+    （仅日期+金额，默认东八区今日 + 本期预估金额或基础金额，带前端校验）；
+    表格 `dataKey` 升级 `rowKey` 支持同日多笔，手动行显示蓝色「手动」徽章、
+    未出净值行显示黄色「待净值」徽章（净值/份额显 `—`），行内「删除」直接
+    移除手动记录。
+  +17 后端测试（同月替代/kickoff 消耗/早于 start 纳入/同月同日多笔/非交易日
+  顺延/覆盖删除日/止盈触发/缺省不变量/待净值态/建表/400 校验/死 DSN 降级）
+  +3 E2E（E2E-513 手动添加替换同月并删除 / E2E-514 待净值态与预告收敛 /
+  E2E-515 非法表单校验拦截），全量 1080 后端测试 + 10/10 计划页 E2E 通过。
 - **计划页「历史模拟参考」卡补历史口径「止盈轮均月投入」（2026-12-02
   三十八轮）**：用户澄清要的是历史回测数据上的「止盈轮均月投入」（而非
   计划已完成轮次的——那个在首次止盈前合理显 —）。`dca_plan.py` 的

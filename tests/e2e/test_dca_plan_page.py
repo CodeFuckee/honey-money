@@ -15,7 +15,15 @@
   「回测完成」与轮次/收益摘要，完成后重查计划；
 - E2E-512 P1 删除/恢复买入期次（2026-12-02 三十七轮）：行内「删除」→
   POST delete-buy 带 code/date → 期次从表移除、进入「已手动删除的期次」
-  提示；点「恢复」→ POST restore-buy → 期次回到表内。
+  提示；点「恢复」→ POST restore-buy → 期次回到表内；
+- E2E-513 P0 手动添加定投记录并删除（2026-12-03 三十九轮）：点「+ 添加记录」
+  → 弹窗预填日期与金额 → 提交 POST manual-buy → 表内出现带「手动」徽章行并
+  替代同月自动记录；点该行「删除」→ POST delete-manual-buy → 该行移除且不进
+  「已手动删除的期次」；
+- E2E-514 P1 添加待净值手动记录（2026-12-03 三十九轮）：日期晚于最新净值日 →
+  表内标「手动」「待净值」、净值/份额显 —、行动卡切「已完成 ✓」；
+- E2E-515 P2 非法表单校验拦截（2026-12-03 三十九轮）：空日期/金额为 0 时
+  阻止提交并显校验提示，不发无效请求。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -104,12 +112,40 @@ BACKTEST_BODY = {"status": "up", "code": "000311", "method": "dd_ladder",
                              "realized": 46414.06, "alive": True}}
 
 
-def _plan_body(deleted=None):
+def _plan_body(deleted=None, manuals=None, base_body=None):
     import copy
-    b = copy.deepcopy(PLAN_BODY_FULL)
+    b = copy.deepcopy(base_body or PLAN_BODY_FULL)
+    manual_months = {m["date"][:7] for m in (manuals or [])}
     if deleted:
         b["buys"] = [x for x in b["buys"] if x["date"] not in deleted]
         b["deleted_buys"] = sorted(deleted)
+    if manuals:
+        # 同月手动替代自动记录（与引擎语义一致）
+        b["buys"] = [x for x in b["buys"]
+                     if x["date"][:7] not in manual_months]
+        end_d = b["window"]["end"]
+        base_amt = b["plan"]["base"] or 1000.0
+        for m in manuals:
+            is_pend = m["date"] > end_d
+            b["buys"].append({
+                "date": m["date"],
+                "nav": None if is_pend else 2.75,
+                "mult": round(m["amount"] / base_amt, 2),
+                "amount": m["amount"],
+                "shares": None if is_pend else round(m["amount"] / 2.75, 4),
+                "manual": True,
+                "id": m["id"],
+                "pending": is_pend,
+                "input_date": m["date"],
+            })
+        b["buys"].sort(key=lambda x: (x["date"], 1 if x.get("manual") else 0,
+                                      x.get("id") or 0))
+        b["manual_buys"] = list(manuals)
+        if b.get("pending_buy") and b["pending_buy"]["month"] in manual_months:
+            b["pending_buy"] = None
+        elif (b.get("pending_buy")
+              and b["plan"]["start"][:7] in manual_months):
+            b["pending_buy"] = None
     return b
 
 
@@ -117,6 +153,8 @@ def _plan_body(deleted=None):
 def mock_plan_full(page):
     bt_calls = []
     deleted = set()
+    manuals = []
+    next_id = [1]
 
     def handler(route):
         if route.request.method == "POST":
@@ -137,17 +175,41 @@ def mock_plan_full(page):
                                                "code": body["code"],
                                                "deleted": sorted(deleted)}))
                 return
+            if path.endswith("/delete-manual-buy"):
+                body = json.loads(route.request.post_data or "{}")
+                manuals[:] = [m for m in manuals if m["id"] != body["id"]]
+                bt_calls.append(("delete-manual-buy", body))
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up",
+                                               "code": body["code"],
+                                               "manual_buys": manuals}))
+                return
+            if path.endswith("/manual-buy"):
+                body = json.loads(route.request.post_data or "{}")
+                item = {"id": next_id[0], "date": body["date"],
+                        "amount": float(body["amount"])}
+                next_id[0] += 1
+                manuals.append(item)
+                bt_calls.append(("manual-buy", body))
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up",
+                                               "code": body["code"],
+                                               "item": item,
+                                               "manual_buys": manuals}))
+                return
             bt_calls.append(route.request)
             route.fulfill(status=200, content_type="application/json",
                           body=json.dumps(BACKTEST_BODY))
             return
         route.fulfill(status=200, content_type="application/json",
-                      body=json.dumps(_plan_body(deleted)))
+                      body=json.dumps(_plan_body(deleted, manuals)))
 
-    # plan* 不匹配子路径（Playwright * 不跨 /），删除/恢复需显式注册
+    # plan* 不匹配子路径（Playwright * 不跨 /），删除/恢复/手动需显式注册
     page.route("**/api/funds/dca/plan*", handler)
     page.route("**/api/funds/dca/plan/delete-buy", handler)
     page.route("**/api/funds/dca/plan/restore-buy", handler)
+    page.route("**/api/funds/dca/plan/manual-buy", handler)
+    page.route("**/api/funds/dca/plan/delete-manual-buy", handler)
     page.route("**/api/funds/dca/backtest-fund", handler)
     return bt_calls
 
@@ -288,3 +350,131 @@ class TestDcaPlanPage:
         expect(rows).to_have_count(4, timeout=10_000)
         expect(page.locator("p.note", has_text="已手动删除的期次")
               ).to_have_count(0)
+
+    def test_manual_buy_add_replace_and_delete(self, servers, page,
+                                               mock_plan_full):
+        """E2E-513（三十九轮）：点「+ 添加记录」→ 弹窗预填日期与金额 →
+        填 2027-02-15、1800 提交 → POST manual-buy → 弹窗关闭、成功提示显示、
+        表内出现带「手动」徽章的 2027-02-15 行且原 2027-02-10 自动行被替代；
+        点该手动行「删除」→ POST delete-manual-buy → 该行移除且不出现
+        「已手动删除的期次」。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        card = page.locator(".card", has_text="每期买入记录")
+        rows = card.locator("tbody tr")
+        expect(rows).to_have_count(4)
+
+        card.get_by_role("button", name="+ 添加记录").click()
+        dlg = page.get_by_role("dialog", name="手动添加定投记录")
+        expect(dlg).to_be_visible()
+        date_input = dlg.get_by_label("买入日期")
+        amt_input = dlg.get_by_role("spinbutton", name="买入金额")
+        expect(date_input).to_have_value(re.compile(r"^\d{4}-\d{2}-\d{2}$"))
+        expect(amt_input).to_have_value("1000")
+
+        date_input.fill("2027-02-15")
+        amt_input.fill("1800")
+        amt_input.press("Tab")
+        dlg.get_by_role("button", name="确定添加").click()
+
+        expect(dlg).to_be_hidden(timeout=10_000)
+        expect(page.locator("p.note", has_text="已添加 2027-02-15 手动定投记录")
+              ).to_be_visible()
+        # 同月 2027-02-10 自动行被替代，总行数仍为 4
+        expect(rows).to_have_count(4)
+        expect(card).not_to_contain_text("2027-02-10")
+        m_row = card.locator("tbody tr", has_text="2027-02-15")
+        expect(m_row).to_contain_text("手动")
+        expect(m_row).to_contain_text("1,800 元")
+        assert any(isinstance(c, tuple) and c[0] == "manual-buy"
+                   and c[1]["date"] == "2027-02-15"
+                   and c[1]["amount"] == 1800
+                   for c in mock_plan_full)
+
+        # 删除该手动行：直接移除，不进入「已手动删除的期次」
+        m_row.get_by_role("button", name="删除").click()
+        expect(card.locator("tbody tr", has_text="2027-02-15")
+              ).to_have_count(0, timeout=10_000)
+        expect(page.locator("p.note", has_text="已手动删除的期次")
+              ).to_have_count(0)
+        assert any(isinstance(c, tuple) and c[0] == "delete-manual-buy"
+                   and c[1]["id"] == 1
+                   for c in mock_plan_full)
+
+    def test_manual_buy_pending_nav(self, servers, page):
+        """E2E-514（三十九轮）：添加晚于最新净值日（2026-12-01）的手动记录
+        2026-12-03 → 表内显示「手动」「待净值」徽章，净值与份额显 —，
+        行动卡切为「已完成 ✓」不再显示「本期预估金额」。"""
+        _, frontend_port = servers
+        manuals = []
+
+        def handler(route):
+            if route.request.method == "POST":
+                body = json.loads(route.request.post_data or "{}")
+                item = {"id": 1, "date": body["date"],
+                        "amount": float(body["amount"])}
+                manuals.append(item)
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up",
+                                               "code": body["code"],
+                                               "item": item,
+                                               "manual_buys": manuals}))
+                return
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(_plan_body(manuals=manuals,
+                                                     base_body=PLAN_BODY)))
+
+        page.route("**/api/funds/dca/plan*", handler)
+        page.route("**/api/funds/dca/plan/manual-buy", handler)
+
+        _open_plan(page, frontend_port)
+        card = page.locator(".card", has_text="每期买入记录")
+        card.get_by_role("button", name="+ 添加记录").click()
+        dlg = page.get_by_role("dialog", name="手动添加定投记录")
+        # 有 pending_buy=2000 时金额自动预填 2000
+        expect(dlg.get_by_role("spinbutton", name="买入金额")
+              ).to_have_value("2000")
+        dlg.get_by_label("买入日期").fill("2026-12-03")
+        dlg.get_by_role("button", name="确定添加").click()
+
+        expect(dlg).to_be_hidden(timeout=10_000)
+        p_row = card.locator("tbody tr", has_text="2026-12-03")
+        expect(p_row).to_contain_text("手动")
+        expect(p_row).to_contain_text("待净值")
+        expect(p_row).to_contain_text("2,000 元")
+        # 净值列与份额列为 —
+        expect(p_row.locator("td").nth(1)).to_have_text("—")
+        expect(p_row.locator("td").nth(4)).to_have_text("—")
+        # 行动卡不再显示待扣预告
+        expect(page.locator(".dc-item", has_text="本期扣款")
+              ).to_contain_text("已完成 ✓")
+        expect(page.locator(".dc-item", has_text="本期预估金额")
+              ).to_have_count(0)
+
+    def test_manual_buy_validation_blocks_invalid(self, servers, page,
+                                                  mock_plan_full):
+        """E2E-515（三十九轮）：清空日期或金额为 0 时阻止提交、展示校验
+        提示，不发无效请求。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        card = page.locator(".card", has_text="每期买入记录")
+        card.get_by_role("button", name="+ 添加记录").click()
+        dlg = page.get_by_role("dialog", name="手动添加定投记录")
+
+        # 空日期拦截
+        dlg.get_by_label("买入日期").fill("")
+        dlg.get_by_role("button", name="确定添加").click()
+        expect(dlg).to_be_visible()
+        expect(dlg.get_by_role("alert")).to_contain_text("买入日期")
+
+        # 金额为 0 拦截
+        dlg.get_by_label("买入日期").fill("2027-02-15")
+        amt_input = dlg.get_by_role("spinbutton", name="买入金额")
+        amt_input.fill("0")
+        amt_input.press("Tab")
+        dlg.get_by_role("button", name="确定添加").click()
+        expect(dlg).to_be_visible()
+        expect(dlg.get_by_role("alert")).to_contain_text("大于 0")
+        assert not any(isinstance(c, tuple) and c[0] == "manual-buy"
+                       for c in mock_plan_full)
+
