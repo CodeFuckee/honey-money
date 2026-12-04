@@ -919,6 +919,44 @@ class TestDcaPlanPage:
         target = page.get_by_role("spinbutton", name="期望月投")
         expect(target).to_be_disabled(timeout=5_000)
 
+    def test_config_dialog_target_field_derives_base(self, servers, page,
+                                                     mock_plan_full):
+        """E2E-526（四十五轮追改）：「设置计划」弹窗内新增「期望月投（可选）」
+        字段——填 3000 后基础金额自动反推为 2000（轮均倍数 1.5×），保存后
+        POST /config 的 base 即 2000。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        expect(dlg).to_be_visible()
+        expect(dlg).to_contain_text("当前轮均倍数 1.50×")
+
+        target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
+        expect(target_in).to_be_enabled()
+        target_in.fill("3000")
+        target_in.press("Tab")
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        expect(base_in).to_have_value("2000", timeout=5_000)
+
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        cfg = [c for c in mock_plan_full
+               if isinstance(c, tuple) and c[0] == "config"]
+        assert cfg and cfg[-1][1].get("base") == 2000, cfg
+
+    def test_config_dialog_target_disabled_without_rounds(self, servers, page,
+                                                          mock_plan):
+        """E2E-527（四十五轮追改）：无止盈轮次时设置弹窗内的期望月投字段
+        置灰并显「尚未止盈过一轮」说明。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        expect(dlg).to_be_visible()
+        target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
+        expect(target_in).to_be_disabled(timeout=5_000)
+        expect(dlg).to_contain_text("尚未止盈过一轮")
+
 
 
 

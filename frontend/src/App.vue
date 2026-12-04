@@ -1696,6 +1696,25 @@ function openDcaPlanConfig() {
   dcaCfgErr.value = ''
   dcaCfgVisible.value = true
 }
+// 期望月投（四十五轮追改）：设置弹窗内联动基础金额——填写后按止盈轮均
+// 月投入倍数反推基础金额（= 期望 ÷ 倍数），双向：改基础金额也重算期望预览；
+// 倍数锚定服务端落库 plan.base（与页头共用 dcaPlanRoundStats，无轮次时置灰）。
+// 注意：dcaPlanRoundStats 声明在本文件下方（1856 行），computed 惰性求值
+// 无初始化顺序问题
+const dcaCfgTarget = ref(null)
+const dcaCfgTargetPreview = computed(() => {
+  const b = Number(dcaCfgBase.value)
+  if (!dcaPlanRoundStats.value || !Number.isFinite(b) || b <= 0) return null
+  return Math.round(b * dcaPlanRoundStats.value.avgMult)
+})
+function onDcaCfgTargetFill() {
+  const t = Number(dcaCfgTarget.value)
+  if (!dcaPlanRoundStats.value || !Number.isFinite(t) || t <= 0) return
+  const mult = dcaPlanRoundStats.value.avgMult
+  if (!mult || mult <= 0) return
+  const derived = Math.max(100, Math.min(1000000, Math.round(t / mult)))
+  if (derived !== Number(dcaCfgBase.value)) dcaCfgBase.value = derived
+}
 function onDcaCfgFundSearch() {
   clearTimeout(_dcaCfgSearchTimer)
   const q = dcaCfgFundQ.value.trim()
@@ -5481,6 +5500,21 @@ watch(
                       :useGrouping="false" size="small" inputId="dca-cfg-day"
                       aria-label="每月扣款日" style="width: 100%" />
                   </div>
+                </div>
+                <div class="manual-form-row">
+                  <label for="dca-cfg-target">期望月投（元，可选）<span class="dc-hint" v-if="dcaPlanRoundStats"> · 当前轮均倍数 {{ dcaPlanRoundStats.avgMult.toFixed(2) }}×<template v-if="dcaCfgTargetPreview">，按当前基础金额月均实际扣款 ≈ {{ fmt(dcaCfgTargetPreview) }} 元</template></span></label>
+                  <InputNumber v-model="dcaCfgTarget" :min="100" :max="1000000"
+                    :useGrouping="false" size="small" inputId="dca-cfg-target"
+                    aria-label="期望月投金额" style="width: 100%"
+                    :disabled="!dcaPlanRoundStats"
+                    placeholder="填写后自动反推基础金额"
+                    @change="onDcaCfgTargetFill" />
+                  <p class="note" style="margin: 2px 0 0" v-if="dcaPlanRoundStats">
+                    填写「期望每月平均实际扣款金额」后自动按止盈轮均月投入倍数（{{ dcaPlanRoundStats.avgMult.toFixed(2) }}×，按落库基础金额计算）反推上方基础金额 = 期望 ÷ 倍数；该基金尚无止盈轮次时不可用。
+                  </p>
+                  <p class="note" style="margin: 2px 0 0" v-else>
+                    该基金尚未止盈过一轮，「止盈轮均月投入倍数」不存在，期望月投反推暂不可用；可直接填写基础金额。
+                  </p>
                 </div>
                 <div class="manual-form-row">
                   <label for="dca-cfg-start">计划起始日</label>
