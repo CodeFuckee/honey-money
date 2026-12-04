@@ -85,13 +85,29 @@ PLAN_BODY = {
 @pytest.fixture
 def mock_plan(page):
     calls = []
+    saved = {"base": 1000.0}
 
     def handler(route):
+        if route.request.method == "POST" and \
+                route.request.url.endswith("/config"):
+            import json as _json
+            body = _json.loads(route.request.post_data or "{}")
+            calls.append(("config", body))
+            if body.get("base") is not None:
+                saved["base"] = float(body["base"])
+            route.fulfill(status=200, content_type="application/json",
+                          body=_json.dumps({"status": "up",
+                                            "code": body["code"],
+                                            "base": saved["base"]}))
+            return
         calls.append(route.request.url)
+        b = dict(PLAN_BODY)
+        b["plan"] = {**PLAN_BODY["plan"], "base": saved["base"]}
         route.fulfill(status=200, content_type="application/json",
-                      body=json.dumps(PLAN_BODY))
+                      body=json.dumps(b))
 
     page.route("**/api/funds/dca/plan*", handler)
+    page.route("**/api/funds/dca/plan/config", handler)
     return calls
 
 
@@ -389,15 +405,15 @@ class TestDcaPlanPage:
               ).to_contain_text("800 元")
 
     def test_round_avg_hidden_when_no_tp(self, servers, page, mock_plan):
-        """无止盈轮次：该项常显但数值为 —（hint=尚无止盈轮次），首次止盈后
-        才出数。"""
+        """无止盈轮次（四十六轮改）：该项按 1.0× 退化显示（hint=÷ 基础 …
+        月均=基础），首次止盈后才出实际倍数。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
         item = page.locator(".dc-grid", has_text="本轮开始日") \
             .locator(".dc-item", has_text="止盈轮均月投入")
         expect(item).to_be_visible()
-        expect(item).to_contain_text("—")
-        expect(item).to_contain_text("尚无止盈轮次")
+        expect(item).to_contain_text("1.00×")
+        expect(item).to_contain_text("月均 1,000 元")
 
     def test_run_backtest_button(self, servers, page, mock_plan_full):
         """E2E-511（三十六轮）：点击「运行回测」→ POST backtest-fund 带
@@ -910,14 +926,23 @@ class TestDcaPlanPage:
                if isinstance(c, tuple) and c[0] == "config"]
         assert cfg and cfg[-1][1].get("base") == 2000, cfg
 
-    def test_target_monthly_disabled_without_rounds(self, servers, page,
-                                                    mock_plan):
-        """E2E-525（四十五轮）：无止盈轮次（mock_plan 夹具 rounds=0）时
-        「期望月投」输入框置灰禁用。"""
+    def test_target_monthly_enabled_without_rounds(self, servers, page,
+                                                   mock_plan):
+        """E2E-525（四十六轮改）：无止盈轮次时「期望月投」仍可用——按 1.0×
+        退化（基础金额 = 期望月投）。填 1500 → 基础金额变 1500 → 防抖落库
+        `POST /config {base: 1500}`；「止盈轮均月投入」卡显 1.00×（退化值）。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
         target = page.get_by_role("spinbutton", name="期望月投")
-        expect(target).to_be_disabled(timeout=5_000)
+        expect(target).to_be_enabled(timeout=5_000)
+        target.fill("1500")
+        target.press("Tab")
+        box = page.get_by_role("spinbutton", name="每期基础金额")
+        expect(box).to_have_value("1500", timeout=5_000)
+        page.wait_for_timeout(900)
+        cfg = [c for c in mock_plan
+               if isinstance(c, tuple) and c[0] == "config"]
+        assert cfg and cfg[-1][1].get("base") == 1500, cfg
 
     def test_config_dialog_target_field_derives_base(self, servers, page,
                                                      mock_plan_full):
@@ -944,18 +969,28 @@ class TestDcaPlanPage:
                if isinstance(c, tuple) and c[0] == "config"]
         assert cfg and cfg[-1][1].get("base") == 2000, cfg
 
-    def test_config_dialog_target_disabled_without_rounds(self, servers, page,
-                                                          mock_plan):
-        """E2E-527（四十五轮追改）：无止盈轮次时设置弹窗内的期望月投字段
-        置灰并显「尚未止盈过一轮」说明。"""
+    def test_config_dialog_target_enabled_without_rounds(self, servers, page,
+                                                         mock_plan):
+        """E2E-527（四十六轮改）：无止盈轮次时设置弹窗内的期望月投字段仍可用
+        （1.0× 退化），说明文案改「尚无止盈轮次，按 1.0× 处理」。填 2500 →
+        基础金额反推为 2500 → 保存后 POST /config 落库 base=2500。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
         page.get_by_role("button", name="设置计划").click()
         dlg = page.get_by_role("dialog", name="定投计划设置")
         expect(dlg).to_be_visible()
         target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
-        expect(target_in).to_be_disabled(timeout=5_000)
-        expect(dlg).to_contain_text("尚未止盈过一轮")
+        expect(target_in).to_be_enabled(timeout=5_000)
+        expect(dlg).to_contain_text("按 1.0× 处理")
+        target_in.fill("2500")
+        target_in.press("Tab")
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        expect(base_in).to_have_value("2500", timeout=5_000)
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        cfg = [c for c in mock_plan
+               if isinstance(c, tuple) and c[0] == "config"]
+        assert cfg and cfg[-1][1].get("base") == 2500, cfg
 
 
 

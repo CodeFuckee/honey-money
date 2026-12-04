@@ -1855,12 +1855,17 @@ const dcaPlanBuys = computed(() => {
 // 四十五轮追修：锚定「落库基础金额」（服务端 plan.base）而非本地可变
 // dcaPlanBase——期望月投反推会写 dcaPlanBase，若倍数随本地 base 变化则
 // 形成正反馈发散（base→倍数→反推→base…直到 100 万 clamp）
+// 四十六轮：无止盈轮次时返回 avgMult=1.0（退化语义：无加码历史 → 基础
+// 金额即期望月投），期望月投不再置灰——新起投日/新基金永远没有轮次，
+// 置灰让功能形同虚设（2026-12-04 用户反馈）
 const dcaPlanRoundStats = computed(() => {
   const body = dcaPlan.value.body
   if (!body || body.status !== 'up') return null
   const tps = body.tps || []
-  if (!tps.length) return null
   const base = Number(body.plan?.base) || 1000
+  if (!tps.length) {
+    return { avgMult: 1.0, avgMonthly: base, rounds: 0 }
+  }
   const mults = []
   for (let r = 1; r <= tps.length; r++) {
     const rb = (body.buys || []).filter(b =>
@@ -1869,7 +1874,9 @@ const dcaPlanRoundStats = computed(() => {
     const monthly = rb.reduce((s, b) => s + b.amount, 0) / rb.length
     mults.push(monthly / base)
   }
-  if (!mults.length) return null
+  if (!mults.length) {
+    return { avgMult: 1.0, avgMonthly: base, rounds: 0 }
+  }
   const avgMonthly = mults.reduce((s, m) => s + m, 0) / mults.length * base
   return { avgMult: mults.reduce((s, m) => s + m, 0) / mults.length,
            avgMonthly, rounds: mults.length }
@@ -5226,15 +5233,14 @@ watch(
                     <option v-for="t in DCA_TP_OPTIONS" :key="t" :value="t">{{ Math.round(t * 100) }}%</option>
                   </select>
                 </span>
-                <span class="age-wrap" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">
+                  <span class="age-wrap" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">
                   <span class="age-suffix">期望月投</span>
                   <InputNumber v-model="dcaPlanTarget" :min="100" :max="1000000"
                     :useGrouping="false" size="small" inputClass="age-input"
                     inputId="dca-plan-target" aria-label="期望月投"
-                    :disabled="!dcaPlanRoundStats"
                     :title="dcaPlanRoundStats
                       ? `期望每月平均实际扣款金额：按止盈轮均月投入倍数 ${dcaPlanRoundStats.avgMult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaPlanRoundStats.avgMult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
-                      : '首次止盈后可用：需要该基金已完成止盈轮次的「止盈轮均月投入倍数」才能反推基础金额'" />
+                      : '数据加载中或计划不可用'" />
                   <span class="age-suffix">元</span>
                   <span class="age-suffix" v-if="dcaPlanRoundStats"
                     title="期望月投 ÷ 止盈轮均月投入倍数 = 反推的基础金额">≈基础 {{ fmt(dcaTargetBaseCalc) }} 元</span>
@@ -5509,11 +5515,11 @@ watch(
                     :disabled="!dcaPlanRoundStats"
                     placeholder="填写后自动反推基础金额"
                     @change="onDcaCfgTargetFill" />
-                  <p class="note" style="margin: 2px 0 0" v-if="dcaPlanRoundStats">
-                    填写「期望每月平均实际扣款金额」后自动按止盈轮均月投入倍数（{{ dcaPlanRoundStats.avgMult.toFixed(2) }}×，按落库基础金额计算）反推上方基础金额 = 期望 ÷ 倍数；该基金尚无止盈轮次时不可用。
+                  <p class="note" style="margin: 2px 0 0" v-if="dcaPlanRoundStats && dcaPlanRoundStats.rounds > 0">
+                    填写「期望每月平均实际扣款金额」后自动按止盈轮均月投入倍数（{{ dcaPlanRoundStats.avgMult.toFixed(2) }}×，按落库基础金额计算）反推上方基础金额 = 期望 ÷ 倍数。
                   </p>
-                  <p class="note" style="margin: 2px 0 0" v-else>
-                    该基金尚未止盈过一轮，「止盈轮均月投入倍数」不存在，期望月投反推暂不可用；可直接填写基础金额。
+                  <p class="note" style="margin: 2px 0 0" v-else-if="dcaPlanRoundStats">
+                    该基金尚无止盈轮次，按 1.0× 处理（基础金额 = 期望月投）；首次止盈后将改用实际轮均倍数反推。
                   </p>
                 </div>
                 <div class="manual-form-row">
