@@ -211,6 +211,7 @@ def mock_plan_full(page):
             path = urlparse(route.request.url).path
             if path.endswith("/config"):
                 body = json.loads(route.request.post_data or "{}")
+                bt_calls.append(("config", body))
                 c = body["code"]
                 p = prefs.setdefault(c, {"name": c})
                 for k in ("method", "tp", "base", "buy_day", "start"):
@@ -248,6 +249,21 @@ def mock_plan_full(page):
                               body=json.dumps({"status": "up",
                                                "code": body["code"],
                                                "manual_buys": manuals}))
+                return
+            if path.endswith("/config"):
+                body = json.loads(route.request.post_data or "{}")
+                bt_calls.append(("config", body))
+                c = body["code"]
+                p = prefs.setdefault(c, {"name": c})
+                for k in ("method", "tp", "base", "buy_day", "start"):
+                    if body.get(k) is not None:
+                        p[k] = body[k]
+                if body.get("set_active"):
+                    active["code"] = c
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up", "code": c,
+                                               "active_code": active["code"],
+                                               **p}))
                 return
             if path.endswith("/manual-buy"):
                 body = json.loads(route.request.post_data or "{}")
@@ -873,6 +889,35 @@ class TestDcaPlanPage:
         expect(dlg2).to_be_visible(timeout=5_000)
         expect(dlg2).to_contain_text("110030 易方达沪深300量化增强A")
         assert nav_calls == ["000311", "110030"]
+
+    def test_target_monthly_derives_base_amount(self, servers, page,
+                                                mock_plan_full):
+        """E2E-524（四十五轮）：页头「期望月投」输入 3000 → 按止盈轮均月投入
+        倍数 1.5× 反推基础金额 = 3000 ÷ 1.5 = 2000 写入页头基础金额框 →
+        防抖后请求带 base=2000（GET 重查 + POST /config 落库）。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        box = page.get_by_role("spinbutton", name="每期基础金额")
+        expect(box).to_have_value("1000")
+        target = page.get_by_role("spinbutton", name="期望月投")
+        target.fill("3000")
+        target.press("Tab")
+        # 反推：轮均倍数 1.5×（PLAN_BODY_FULL 第 1 轮 4500/3 期）→ 基础 2000
+        expect(box).to_have_value("2000", timeout=5_000)
+        page.wait_for_timeout(900)          # 400ms 防抖 + 请求余量
+        # POST /config 落库 base=2000（bt_calls 里 ("config", body) 元组）
+        cfg = [c for c in mock_plan_full
+               if isinstance(c, tuple) and c[0] == "config"]
+        assert cfg and cfg[-1][1].get("base") == 2000, cfg
+
+    def test_target_monthly_disabled_without_rounds(self, servers, page,
+                                                    mock_plan):
+        """E2E-525（四十五轮）：无止盈轮次（mock_plan 夹具 rounds=0）时
+        「期望月投」输入框置灰禁用。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        target = page.get_by_role("spinbutton", name="期望月投")
+        expect(target).to_be_disabled(timeout=5_000)
 
 
 

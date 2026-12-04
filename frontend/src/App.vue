@@ -1832,13 +1832,16 @@ const dcaPlanBuys = computed(() => {
 })
 // 止盈轮均月投入倍数（2026-12-02 用户需求）：已完成止盈轮次中，每轮
 // 「轮内总投入 ÷ 轮内扣款期数」的月均值，再除以基础金额——反映回撤加码
-// 在整轮持有期的平均投入强度（1.0×=整轮按基础金额、>1×=平均有加码）
+// 在整轮持有期的平均投入强度（1.0×=整轮按基础金额、>1×=平均有加码）。
+// 四十五轮追修：锚定「落库基础金额」（服务端 plan.base）而非本地可变
+// dcaPlanBase——期望月投反推会写 dcaPlanBase，若倍数随本地 base 变化则
+// 形成正反馈发散（base→倍数→反推→base…直到 100 万 clamp）
 const dcaPlanRoundStats = computed(() => {
   const body = dcaPlan.value.body
   if (!body || body.status !== 'up') return null
   const tps = body.tps || []
   if (!tps.length) return null
-  const base = dcaPlanBase.value || 1000
+  const base = Number(body.plan?.base) || 1000
   const mults = []
   for (let r = 1; r <= tps.length; r++) {
     const rb = (body.buys || []).filter(b =>
@@ -1949,6 +1952,23 @@ async function delDcaManualBuy(item) {
     dcaPlanBtNote.value = apiErrMsg(e)
   }
 }
+// 期望月投（四十五轮）：填「每月期望实际扣款金额」，按止盈轮均月投入倍数
+// 反推基础金额 = 期望 ÷ 倍数，写回 dcaPlanBase 触发既有防抖落库/重查链路；
+// 无止盈轮次时置灰（倍数不存在无法反推）。声明于 dcaPlanRoundStats 之前、
+// 用函数式取值避免初始化顺序问题；watch immediate 兜底「轮次晚于输入到达」
+const dcaPlanTarget = ref(null)
+const dcaTargetBaseCalc = computed(() => {
+  const t = Number(dcaPlanTarget.value)
+  const stats = dcaPlanRoundStats.value
+  if (!stats || !Number.isFinite(t) || t <= 0) return null
+  const mult = stats.avgMult
+  if (!mult || mult <= 0) return null
+  return Math.max(100, Math.min(1000000, Math.round(t / mult)))
+})
+watch(dcaTargetBaseCalc, (v) => {
+  if (v == null) return
+  if (v !== dcaPlanBase.value) dcaPlanBase.value = v
+}, { immediate: true })
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
 
 // 净值走势弹窗（2026-12-03 四十三轮：复用基金详情页 ECharts 双线口径并
@@ -5188,6 +5208,17 @@ watch(
                   </select>
                 </span>
                 <span class="age-wrap" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">
+                  <span class="age-suffix">期望月投</span>
+                  <InputNumber v-model="dcaPlanTarget" :min="100" :max="1000000"
+                    :useGrouping="false" size="small" inputClass="age-input"
+                    inputId="dca-plan-target" aria-label="期望月投"
+                    :disabled="!dcaPlanRoundStats"
+                    :title="dcaPlanRoundStats
+                      ? `期望每月平均实际扣款金额：按止盈轮均月投入倍数 ${dcaPlanRoundStats.avgMult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaPlanRoundStats.avgMult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
+                      : '首次止盈后可用：需要该基金已完成止盈轮次的「止盈轮均月投入倍数」才能反推基础金额'" />
+                  <span class="age-suffix">元</span>
+                  <span class="age-suffix" v-if="dcaPlanRoundStats"
+                    title="期望月投 ÷ 止盈轮均月投入倍数 = 反推的基础金额">≈基础 {{ fmt(dcaTargetBaseCalc) }} 元</span>
                   <span class="age-suffix">每期基础金额</span>
                   <InputNumber v-model="dcaPlanBase" :min="100" :max="1000000"
                     :useGrouping="false" size="small" inputClass="age-input"
@@ -5315,8 +5346,8 @@ watch(
                   <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) >= 0 ? 'chg-up' : 'chg-down'">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
                 </div>
                 <div class="dc-item"
-                  :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额（${fmt(dcaPlanBase)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
-                  <div class="dc-label">止盈轮均月投入<span class="dc-hint">{{ dcaPlanRoundStats ? `÷ 基础 ${fmt(dcaPlanBase)} 元 · 月均 ${fmt(Math.round(dcaPlanRoundStats.avgMonthly))} 元` : '尚无止盈轮次' }}</span></div>
+                  :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对落库基础金额（${fmt(dcaPlan.body.plan.base)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
+                  <div class="dc-label">止盈轮均月投入<span class="dc-hint">{{ dcaPlanRoundStats ? `÷ 基础 ${fmt(dcaPlan.body.plan.base)} 元 · 月均 ${fmt(Math.round(dcaPlanRoundStats.avgMonthly))} 元` : '尚无止盈轮次' }}</span></div>
                   <div class="dc-value" :style="dcaPlanRoundStats ? 'color: #0f62fe' : ''">{{ dcaPlanRoundStats ? dcaPlanRoundStats.avgMult.toFixed(2) + '×' : '—' }}</div>
                 </div>
               </div>
