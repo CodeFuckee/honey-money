@@ -186,6 +186,21 @@ def _plan_body(deleted=None, manuals=None, base_body=None):
         elif (b.get("pending_buy")
               and b["plan"]["start"][:7] in manual_months):
             b["pending_buy"] = None
+    # 四十九轮：自动买入金额随基础金额等比缩放（生产引擎语义——重放时
+    # buys 按当前 base 重算，轮均倍数对基础金额不变），否则期望月投反推
+    # 会因「倍数随 base 漂移」在 mock 上发散（真实后端无此问题）
+    factor = (b["plan"]["base"] or 1000.0) / 1000.0
+    if abs(factor - 1.0) > 1e-9:
+        for x in b["buys"]:
+            if not x.get("manual"):
+                x["amount"] = round(x["amount"] * factor, 2)
+                if x.get("shares") is not None:
+                    x["shares"] = round(x["shares"] * factor, 4)
+        for t in b.get("tps", []):
+            t["invested"] = round(t["invested"] * factor, 2)
+            t["net_profit"] = round(t["net_profit"] * factor, 2)
+            t["sub_fee"] = round(t["sub_fee"] * factor, 2)
+            t["redeem_fee"] = round(t["redeem_fee"] * factor, 2)
     return b
 
 

@@ -1694,6 +1694,8 @@ function openDcaPlanConfig() {
   dcaCfgDay.value = dcaPlanDay.value
   dcaCfgStart.value = dcaPlanStart.value
   dcaCfgErr.value = ''
+  // 预填当前基础金额对应的期望月投（= 基础×倍数），与页头显示一致
+  dcaCfgTarget.value = dcaCfgTargetPreview.value
   dcaCfgVisible.value = true
 }
 // 期望月投（四十五轮追改）：设置弹窗内联动基础金额——填写后按止盈轮均
@@ -1797,6 +1799,8 @@ async function saveDcaPlanConfig() {
                                base: false, day: false, start: false }
     scheduleSync()
     await loadDcaPlan()
+    // 页头期望月投切回推算显示（= 新基础金额×倍数），清除页头会话级显式输入
+    dcaPlanTargetUser.value = null
     dcaPlanBtOk.value = true
     const label = dcaCfgFundName.value ? `${code} ${dcaCfgFundName.value}` : code
     dcaPlanBtNote.value = `已保存定投计划：${label}（${dcaModeLabelOf(dcaCfgMethod.value)} · 止盈 ${pct0(Number(dcaCfgTp.value))}）`
@@ -1985,7 +1989,25 @@ async function delDcaManualBuy(item) {
 // 反推基础金额 = 期望 ÷ 倍数，写回 dcaPlanBase 触发既有防抖落库/重查链路；
 // 无止盈轮次时置灰（倍数不存在无法反推）。声明于 dcaPlanRoundStats 之前、
 // 用函数式取值避免初始化顺序问题；watch immediate 兜底「轮次晚于输入到达」
-const dcaPlanTarget = ref(null)
+// 四十九轮：期望月投显示值 = 用户显式输入优先，否则按当前基础金额×反推倍数
+// 实时推算（基础金额或倍数变化时自动跟随）——修复设置弹窗保存期望月投后页头
+// 不显示的问题（期望月投本质 = 基础×倍数，随基础金额持久化即可还原，无需单独
+// 存储）；setter 仅记录用户显式输入，由下方 watch 据此反推基础金额
+const dcaPlanTargetUser = ref(null)
+const dcaPlanTarget = computed({
+  get() {
+    if (dcaPlanTargetUser.value != null && dcaPlanTargetUser.value !== "") {
+      return dcaPlanTargetUser.value
+    }
+    const b = Number(dcaPlanBase.value)
+    const { mult } = dcaTargetMult.value
+    if (!Number.isFinite(b) || b <= 0 || !mult || mult <= 0) return null
+    return Math.round(b * mult)
+  },
+  set(v) {
+    dcaPlanTargetUser.value = (v === "" || v == null) ? null : v
+  },
+})
 // 四十八轮：反推倍数来源三级优先——① 本计划已完成止盈轮次的轮均倍数
 // （最贴近当前起投日与方式）② 该基金同策略全史回测的「止盈轮均月投入」
 // ÷ 回测基础 1000 元（reference.avg_round_monthly，无需等真实轮次）③ 1.0×
@@ -2017,9 +2039,11 @@ const dcaTargetBaseCalc = computed(() => {
   return Math.max(100, Math.min(1000000, Math.round(t / mult)))
 })
 watch(dcaTargetBaseCalc, (v) => {
-  if (v == null) return
+  // 仅用户在页头显式输入期望时反推基础金额；显示推算模式（未输入）不回写，
+  // 避免显示值→基础金额→显示值的自反馈
+  if (v == null || dcaPlanTargetUser.value == null) return
   if (v !== dcaPlanBase.value) dcaPlanBase.value = v
-}, { immediate: true })
+})
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
 
 // 净值走势弹窗（2026-12-03 四十三轮：复用基金详情页 ECharts 双线口径并
@@ -5263,7 +5287,7 @@ watch(
                   <input id="dca-plan-target" type="number" min="100"
                     max="1000000" v-model.number="dcaPlanTarget"
                     aria-label="期望月投" class="manual-input"
-                    style="width: 90px"
+                    style="width: 90px" @focus="e => e.target.select()"
                     :title="dcaTargetMult.source === 'plan'
                       ? `期望每月平均实际扣款金额：按已完成止盈轮次轮均倍数 ${dcaTargetMult.mult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaTargetMult.mult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
                       : dcaTargetMult.source === 'history'
@@ -5542,6 +5566,7 @@ watch(
                     aria-label="期望月投金额" class="manual-input"
                     placeholder="填写后自动反推基础金额"
                     :disabled="!dcaPlanRoundStats"
+                    @focus="e => e.target.select()"
                     @input="onDcaCfgTargetFill" />
                   <p class="note" style="margin: 2px 0 0" v-if="dcaTargetMult.source === 'plan'">
                     填写「期望每月平均实际扣款金额」后自动按已完成止盈轮次的轮均倍数（{{ dcaTargetMult.mult.toFixed(2) }}×，按落库基础金额计算）反推上方基础金额 = 期望 ÷ 倍数。
