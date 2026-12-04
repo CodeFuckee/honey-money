@@ -916,8 +916,8 @@ class TestDcaPlanPage:
         box = page.get_by_role("spinbutton", name="每期基础金额")
         expect(box).to_have_value("1000")
         target = page.get_by_role("spinbutton", name="期望月投")
-        target.fill("3000")
-        target.press("Tab")
+        target.click()
+        target.type("3000", delay=40)
         # 反推：轮均倍数 1.5×（PLAN_BODY_FULL 第 1 轮 4500/3 期）→ 基础 2000
         expect(box).to_have_value("2000", timeout=5_000)
         page.wait_for_timeout(900)          # 400ms 防抖 + 请求余量
@@ -935,8 +935,8 @@ class TestDcaPlanPage:
         _open_plan(page, frontend_port)
         target = page.get_by_role("spinbutton", name="期望月投")
         expect(target).to_be_enabled(timeout=5_000)
-        target.fill("1500")
-        target.press("Tab")
+        target.click()
+        target.type("1500", delay=40)
         box = page.get_by_role("spinbutton", name="每期基础金额")
         expect(box).to_have_value("1500", timeout=5_000)
         page.wait_for_timeout(900)
@@ -958,8 +958,8 @@ class TestDcaPlanPage:
 
         target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
         expect(target_in).to_be_enabled()
-        target_in.fill("3000")
-        target_in.press("Tab")
+        target_in.click()
+        target_in.type("3000", delay=40)
         base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
         expect(base_in).to_have_value("2000", timeout=5_000)
 
@@ -982,8 +982,10 @@ class TestDcaPlanPage:
         target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
         expect(target_in).to_be_enabled(timeout=5_000)
         expect(dlg).to_contain_text("按 1.0× 处理")
-        target_in.fill("2500")
-        target_in.press("Tab")
+        # 四十六轮追修：模拟真实用户逐字键入（type 而非 fill），验证响应式
+        # watch 驱动的反推（@change 事件在部分输入路径不可靠）
+        target_in.click()
+        target_in.type("2500", delay=60)
         base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
         expect(base_in).to_have_value("2500", timeout=5_000)
         dlg.get_by_role("button", name="保存并生效").click()

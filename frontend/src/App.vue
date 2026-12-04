@@ -1715,6 +1715,10 @@ function onDcaCfgTargetFill() {
   const derived = Math.max(100, Math.min(1000000, Math.round(t / mult)))
   if (derived !== Number(dcaCfgBase.value)) dcaCfgBase.value = derived
 }
+// 四十六轮追修：PrimeVue InputNumber 的 @change 在键盘逐字输入时不可靠
+// （部分输入法/键盘路径不触发），改用响应式 watch 驱动反推——任何输入
+// 方式（键入/粘贴/上下箭头）都触发；@change 保留兜底无害
+watch(dcaCfgTarget, () => onDcaCfgTargetFill())
 function onDcaCfgFundSearch() {
   clearTimeout(_dcaCfgSearchTimer)
   const q = dcaCfgFundQ.value.trim()
@@ -5235,9 +5239,10 @@ watch(
                 </span>
                   <span class="age-wrap" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">
                   <span class="age-suffix">期望月投</span>
-                  <InputNumber v-model="dcaPlanTarget" :min="100" :max="1000000"
-                    :useGrouping="false" size="small" inputClass="age-input"
-                    inputId="dca-plan-target" aria-label="期望月投"
+                  <input id="dca-plan-target" type="number" min="100"
+                    max="1000000" v-model.number="dcaPlanTarget"
+                    aria-label="期望月投" class="manual-input"
+                    style="width: 90px"
                     :title="dcaPlanRoundStats
                       ? `期望每月平均实际扣款金额：按止盈轮均月投入倍数 ${dcaPlanRoundStats.avgMult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaPlanRoundStats.avgMult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
                       : '数据加载中或计划不可用'" />
@@ -5509,12 +5514,12 @@ watch(
                 </div>
                 <div class="manual-form-row">
                   <label for="dca-cfg-target">期望月投（元，可选）<span class="dc-hint" v-if="dcaPlanRoundStats"> · 当前轮均倍数 {{ dcaPlanRoundStats.avgMult.toFixed(2) }}×<template v-if="dcaCfgTargetPreview">，按当前基础金额月均实际扣款 ≈ {{ fmt(dcaCfgTargetPreview) }} 元</template></span></label>
-                  <InputNumber v-model="dcaCfgTarget" :min="100" :max="1000000"
-                    :useGrouping="false" size="small" inputId="dca-cfg-target"
-                    aria-label="期望月投金额" style="width: 100%"
-                    :disabled="!dcaPlanRoundStats"
+                  <input id="dca-cfg-target" type="number" min="100"
+                    max="1000000" v-model.number="dcaCfgTarget"
+                    aria-label="期望月投金额" class="manual-input"
                     placeholder="填写后自动反推基础金额"
-                    @change="onDcaCfgTargetFill" />
+                    :disabled="!dcaPlanRoundStats"
+                    @input="onDcaCfgTargetFill" />
                   <p class="note" style="margin: 2px 0 0" v-if="dcaPlanRoundStats && dcaPlanRoundStats.rounds > 0">
                     填写「期望每月平均实际扣款金额」后自动按止盈轮均月投入倍数（{{ dcaPlanRoundStats.avgMult.toFixed(2) }}×，按落库基础金额计算）反推上方基础金额 = 期望 ÷ 倍数。
                   </p>
