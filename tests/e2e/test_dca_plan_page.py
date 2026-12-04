@@ -928,21 +928,22 @@ class TestDcaPlanPage:
 
     def test_target_monthly_enabled_without_rounds(self, servers, page,
                                                    mock_plan):
-        """E2E-525（四十六轮改）：无止盈轮次时「期望月投」仍可用——按 1.0×
-        退化（基础金额 = 期望月投）。填 1500 → 基础金额变 1500 → 防抖落库
-        `POST /config {base: 1500}`；「止盈轮均月投入」卡显 1.00×（退化值）。"""
+        """E2E-525（四十八轮改）：无止盈轮次时「期望月投」用历史回测轮均倍数
+        反推——fixture 的 avg_round_monthly=1391 → 倍数 1.391×，填 1391 →
+        基础金额 = 1391 ÷ 1.391 ≈ 1000 → 防抖落库 `POST /config {base: 1000}`；
+        「止盈轮均月投入」卡仍显计划口径 1.00×（退化值）。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
         target = page.get_by_role("spinbutton", name="期望月投")
         expect(target).to_be_enabled(timeout=5_000)
         target.click()
-        target.type("1500", delay=40)
+        target.type("1391", delay=40)
         box = page.get_by_role("spinbutton", name="每期基础金额")
-        expect(box).to_have_value("1500", timeout=5_000)
+        expect(box).to_have_value("1000", timeout=5_000)
         page.wait_for_timeout(900)
         cfg = [c for c in mock_plan
                if isinstance(c, tuple) and c[0] == "config"]
-        assert cfg and cfg[-1][1].get("base") == 1500, cfg
+        assert cfg and cfg[-1][1].get("base") == 1000, cfg
 
     def test_config_dialog_target_field_derives_base(self, servers, page,
                                                      mock_plan_full):
@@ -954,7 +955,7 @@ class TestDcaPlanPage:
         page.get_by_role("button", name="设置计划").click()
         dlg = page.get_by_role("dialog", name="定投计划设置")
         expect(dlg).to_be_visible()
-        expect(dlg).to_contain_text("当前轮均倍数 1.50×")
+        expect(dlg).to_contain_text("反推倍数 1.50×（已完成止盈轮次）")
 
         target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
         expect(target_in).to_be_enabled()
@@ -971,9 +972,9 @@ class TestDcaPlanPage:
 
     def test_config_dialog_target_enabled_without_rounds(self, servers, page,
                                                          mock_plan):
-        """E2E-527（四十六轮改）：无止盈轮次时设置弹窗内的期望月投字段仍可用
-        （1.0× 退化），说明文案改「尚无止盈轮次，按 1.0× 处理」。填 2500 →
-        基础金额反推为 2500 → 保存后 POST /config 落库 base=2500。"""
+        """E2E-527（四十八轮改）：无止盈轮次时设置弹窗内的期望月投字段用
+        历史回测轮均倍数反推（1.391×），说明文案含「历史回测」。键入 1391 →
+        基础金额反推为 1000 → 保存后 POST /config 落库 base=1000。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
         page.get_by_role("button", name="设置计划").click()
@@ -981,18 +982,18 @@ class TestDcaPlanPage:
         expect(dlg).to_be_visible()
         target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
         expect(target_in).to_be_enabled(timeout=5_000)
-        expect(dlg).to_contain_text("按 1.0× 处理")
+        expect(dlg).to_contain_text("历史回测")
         # 四十六轮追修：模拟真实用户逐字键入（type 而非 fill），验证响应式
         # watch 驱动的反推（@change 事件在部分输入路径不可靠）
         target_in.click()
-        target_in.type("2500", delay=60)
+        target_in.type("1391", delay=60)
         base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
-        expect(base_in).to_have_value("2500", timeout=5_000)
+        expect(base_in).to_have_value("1000", timeout=5_000)
         dlg.get_by_role("button", name="保存并生效").click()
         expect(dlg).to_be_hidden(timeout=10_000)
         cfg = [c for c in mock_plan
                if isinstance(c, tuple) and c[0] == "config"]
-        assert cfg and cfg[-1][1].get("base") == 2500, cfg
+        assert cfg and cfg[-1][1].get("base") == 1000, cfg
 
 
 
