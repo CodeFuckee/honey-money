@@ -1988,11 +1988,17 @@ async function delDcaManualBuy(item) {
 // 期望月投（四十五轮）：填「每月期望实际扣款金额」，按止盈轮均月投入倍数
 // 反推基础金额 = 期望 ÷ 倍数，写回 dcaPlanBase 触发既有防抖落库/重查链路；
 // 无止盈轮次时置灰（倍数不存在无法反推）。声明于 dcaPlanRoundStats 之前、
-// 用函数式取值避免初始化顺序问题；watch immediate 兜底「轮次晚于输入到达」
+// 用函数式取值避免初始化顺序问题
 // 四十九轮：期望月投显示值 = 用户显式输入优先，否则按当前基础金额×反推倍数
 // 实时推算（基础金额或倍数变化时自动跟随）——修复设置弹窗保存期望月投后页头
 // 不显示的问题（期望月投本质 = 基础×倍数，随基础金额持久化即可还原，无需单独
-// 存储）；setter 仅记录用户显式输入，由下方 watch 据此反推基础金额
+// 存储）
+// 五十轮：反推只在用户输入这一刻做一次（setter 内直接反推写 dcaPlanBase），
+// 不再经 watch(dcaTargetBaseCalc) 随倍数变化持续回写——防抖重查 loadDcaPlan
+// 会先把计划体置 loading，倍数瞬时退化为 1.0×，watch 会把基础金额改写成期望
+// 月投本身并再次触发落库+重查，基础金额在「期望月投」与「期望÷真实倍数」间
+// 无限横跳、页面持续闪烁（2026-12-06 用户实测 3000/7576 横跳即此机制）。
+// 计划体非 up（loading/down）时倍数为退化值，同样不反推
 const dcaPlanTargetUser = ref(null)
 const dcaPlanTarget = computed({
   get() {
@@ -2006,6 +2012,13 @@ const dcaPlanTarget = computed({
   },
   set(v) {
     dcaPlanTargetUser.value = (v === "" || v == null) ? null : v
+    if (dcaPlanTargetUser.value == null) return
+    const t = Number(v)
+    const { mult } = dcaTargetMult.value
+    if (dcaPlan.value.body?.status !== 'up' || !Number.isFinite(t) || t <= 0
+        || !mult || mult <= 0) return
+    const derived = Math.max(100, Math.min(1000000, Math.round(t / mult)))
+    if (derived !== dcaPlanBase.value) dcaPlanBase.value = derived
   },
 })
 // 四十八轮：反推倍数来源三级优先——① 本计划已完成止盈轮次的轮均倍数
@@ -2033,16 +2046,13 @@ const dcaTargetSourceLabel = computed(() => ({
   default: '默认',
 }[dcaTargetMult.value.source]))
 const dcaTargetBaseCalc = computed(() => {
+  // 五十轮：仅作「≈基础 X 元」提示的显示值，不再回写基础金额——反推已在
+  // dcaPlanTarget setter（用户输入时）一次性完成，回写链路整体移除以杜绝
+  // loading 相位倍数退化引起的自反馈循环
   const t = Number(dcaPlanTarget.value)
   const { mult } = dcaTargetMult.value
   if (!Number.isFinite(t) || t <= 0 || !mult || mult <= 0) return null
   return Math.max(100, Math.min(1000000, Math.round(t / mult)))
-})
-watch(dcaTargetBaseCalc, (v) => {
-  // 仅用户在页头显式输入期望时反推基础金额；显示推算模式（未输入）不回写，
-  // 避免显示值→基础金额→显示值的自反馈
-  if (v == null || dcaPlanTargetUser.value == null) return
-  if (v !== dcaPlanBase.value) dcaPlanBase.value = v
 })
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
 

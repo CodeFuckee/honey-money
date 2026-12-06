@@ -40,6 +40,9 @@
 - E2E-521 P0 净值走势弹窗三线图（2026-12-03 四十三轮）：点「净值走势」→
   请求 /api/funds/{code}/navs → 弹窗渲染单位/累计/回测复权三线 ECharts 图与
   净值日数副标题，切换基金后弹窗随新基金刷新。
+- E2E-528 P0 期望月投反推不自反馈（2026-12-06 五十轮）：键入 3000 反推基础
+  2000 落库后跨多个防抖周期，重查 loading 窗口不得把基础金额改写成期望本身
+  （3000），落库请求不出现 base 横跳。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -940,6 +943,41 @@ class TestDcaPlanPage:
         cfg = [c for c in mock_plan_full
                if isinstance(c, tuple) and c[0] == "config"]
         assert cfg and cfg[-1][1].get("base") == 2000, cfg
+
+    def test_target_monthly_no_ping_pong_on_reload(self, servers, page,
+                                                   mock_plan_full):
+        """E2E-528（五十轮）：期望月投反推不得自反馈——键入 3000 反推基础
+        2000 落库后，防抖重查 loadDcaPlan 会先把计划体置 loading，倍数瞬时
+        退化为 1.0×；若反推在非 up 状态仍回写基础金额，会写成期望月投本身
+        并再次触发落库+重查（2026-12-06 用户实测：基础金额在 3000/7576 无限
+        横跳、页面持续闪烁——真实后端延迟下两个相位肉眼可见）。mock 后端
+        响应极快时横跳相位仅 ~10ms，但每 400ms 一次 POST /config + GET /plan
+        的循环不停——以「请求收敛停止」为断言：静置窗口内重查数不得增长。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        gets = [0]
+        page.on("request", lambda r: gets.__setitem__(0, gets[0] + 1)
+                if re.search(r"/api/funds/dca/plan\?", r.url) else None)
+        box = page.get_by_role("spinbutton", name="每期基础金额")
+        expect(box).to_have_value("1000")
+        target = page.get_by_role("spinbutton", name="期望月投")
+        target.click()
+        target.type("3000", delay=40)
+        expect(box).to_have_value("2000", timeout=5_000)
+        # 首轮防抖落库+重查完成（含 bug 下的循环若干轮），进入静置观察
+        page.wait_for_timeout(1_200)
+        n1, c1 = gets[0], len([c for c in mock_plan_full
+                               if isinstance(c, tuple) and c[0] == "config"])
+        # 再等 3 个防抖周期：修复后链路收敛不再发请求；bug 下每 400ms 一轮
+        page.wait_for_timeout(1_200)
+        n2, c2 = gets[0], len([c for c in mock_plan_full
+                               if isinstance(c, tuple) and c[0] == "config"])
+        assert n2 == n1, f"重查请求未收敛：{n1} → {n2}（期望月投反推自反馈循环）"
+        assert c2 == c1, f"落库请求未收敛：{c1} → {c2}（期望月投反推自反馈循环）"
+        expect(box).to_have_value("2000")
+        cfg_bases = [c[1].get("base") for c in mock_plan_full
+                     if isinstance(c, tuple) and c[0] == "config"]
+        assert all(b == 2000 for b in cfg_bases), cfg_bases
 
     def test_target_monthly_enabled_without_rounds(self, servers, page,
                                                    mock_plan):
