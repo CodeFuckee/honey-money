@@ -319,6 +319,14 @@ def register_fund_dca_routes(app):
         D 熊市加倍；全史·gross 无费·双口径）。降级约定同 /api/funds/dca。"""
         return fetch_bear_pause_fund(config.DATABASE_URL, code.strip())
 
+    @app.get("/api/funds/dca/start-sweep")
+    def funds_dca_start_sweep():
+        """任意起点胜率实验市场级聚合（2026-12-07 实验，导入
+        scripts/start_sweep_import.py 落库）：起点月 × 持有年热力图格子 +
+        胜率-时长曲线 + 实验参数 meta。静态快照，重跑导入脚本后刷新；
+        历史统计不构成操作建议。降级约定同 /api/funds/dca。"""
+        return fetch_start_sweep(config.DATABASE_URL)
+
 
 
 # ===== 三维散点（每基金一点）+ 年限段 × 规模段 分箱统计 =====
@@ -1347,3 +1355,40 @@ def fetch_bear_pause_fund(dsn: str, code: str) -> dict:
                 "fund": _pause_fund_dict(row) if row else None}
     return _safe(run, {"status": "down", "detail": "pg unreachable",
                        "fund": None})
+
+
+def fetch_start_sweep(dsn: str) -> dict:
+    """任意起点胜率实验市场级聚合（静态快照，只读三表；导入
+    scripts/start_sweep_import.py 落库）。最惨起点/灰格判定由前端按
+    GRAY_MIN 自 cells 计算，API 只回原始聚合。降级约定同 /api/funds/dca。"""
+
+    def run():
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT fund_count, row_count, params, "
+                            "generated_at FROM fund_start_sweep_meta LIMIT 1")
+                meta_row = cur.fetchone()
+                if meta_row is None:
+                    return {"status": "down", "detail": "数据尚未生成",
+                            "meta": {}, "cells": [], "curve": []}
+                cur.execute("SELECT start_ym, h, n, win_rate, med_xirr, "
+                            "p25_xirr, p75_xirr, med_pr "
+                            "FROM fund_start_sweep_cell ORDER BY start_ym, h")
+                cell_rows = cur.fetchall()
+                cur.execute("SELECT h, n, win_rate, med_xirr, med_pr "
+                            "FROM fund_start_sweep_curve ORDER BY h")
+                curve_rows = cur.fetchall()
+        return {"status": "up",
+                "meta": {"fund_count": meta_row[0],
+                         "row_count": meta_row[1],
+                         "params": dict(meta_row[2]) if meta_row[2] else {},
+                         "generated_at": str(meta_row[3])},
+                "cells": [{"start_ym": r[0], "h": r[1], "n": r[2],
+                           "win_rate": r[3], "med_xirr": r[4],
+                           "p25_xirr": r[5], "p75_xirr": r[6],
+                           "med_pr": r[7]} for r in cell_rows],
+                "curve": [{"h": r[0], "n": r[1], "win_rate": r[2],
+                           "med_xirr": r[3], "med_pr": r[4]}
+                          for r in curve_rows]}
+    return _safe(run, {"status": "down", "detail": "pg unreachable",
+                       "meta": {}, "cells": [], "curve": []})

@@ -1092,5 +1092,107 @@ def import_bear_pause(conn, fund_rows: list[tuple],
     return len(fund_rows), len(market_rows)
 
 
+# ===== 任意起点胜率实验（2026-12-07，scripts/start_sweep_import.py） =====
+
+START_SWEEP_DDL = """
+CREATE TABLE IF NOT EXISTS fund_start_sweep_fund (
+  code         VARCHAR(10) NOT NULL,
+  start_ym     INTEGER NOT NULL,
+  h            INTEGER NOT NULL,
+  months_buys  INTEGER,
+  invested     DOUBLE PRECISION,
+  final_value  DOUBLE PRECISION,
+  profit_rate  DOUBLE PRECISION,
+  xirr         DOUBLE PRECISION,
+  win          BOOLEAN,
+  PRIMARY KEY (code, start_ym, h)
+);
+
+CREATE TABLE IF NOT EXISTS fund_start_sweep_cell (
+  start_ym  INTEGER NOT NULL,
+  h         INTEGER NOT NULL,
+  n         INTEGER,
+  win_rate  DOUBLE PRECISION,
+  med_xirr  DOUBLE PRECISION,
+  p25_xirr  DOUBLE PRECISION,
+  p75_xirr  DOUBLE PRECISION,
+  med_pr    DOUBLE PRECISION,
+  PRIMARY KEY (start_ym, h)
+);
+
+CREATE TABLE IF NOT EXISTS fund_start_sweep_curve (
+  h         INTEGER PRIMARY KEY,
+  n         INTEGER,
+  win_rate  DOUBLE PRECISION,
+  med_xirr  DOUBLE PRECISION,
+  med_pr    DOUBLE PRECISION
+);
+
+CREATE TABLE IF NOT EXISTS fund_start_sweep_meta (
+  id           BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+  generated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  fund_count   INTEGER,
+  row_count    BIGINT,
+  params       JSONB
+);
+"""
+
+# 元组列序契约（scripts/start_sweep_import.py 按此序构造行；键名与引擎
+# start_sweep.run_fund_sweep / aggregate_cells 产出的扁平 dict 一致）
+START_SWEEP_FUND_COLS = ("code", "start_ym", "h", "months_buys",
+                         "invested", "final_value", "profit_rate",
+                         "xirr", "win")
+START_SWEEP_CELL_COLS = ("start_ym", "h", "n", "win_rate", "med_xirr",
+                         "p25_xirr", "p75_xirr", "med_pr")
+START_SWEEP_CURVE_COLS = ("h", "n", "win_rate", "med_xirr", "med_pr")
+_START_SWEEP_META_UPSERT = """
+INSERT INTO fund_start_sweep_meta (id, generated_at, fund_count, row_count,
+                                   params)
+VALUES (TRUE, now(), %s, %s, %s::jsonb)
+ON CONFLICT (id) DO UPDATE SET
+  generated_at = now(), fund_count = EXCLUDED.fund_count,
+  row_count = EXCLUDED.row_count, params = EXCLUDED.params
+"""
+
+
+def ensure_start_sweep_schema(conn) -> None:
+    """起点胜率实验四表幂等建表（导入脚本兜底，启动清单暂不含）。"""
+    with conn.cursor() as cur:
+        cur.execute(START_SWEEP_DDL)
+
+
+def import_start_sweep(conn, fund_rows: list[tuple],
+                       cell_rows: list[tuple], curve_rows: list[tuple],
+                       *, params: dict | None = None) -> tuple[int, int]:
+    """起点胜率实验四表整表替换（重跑后旧数据不得残留）；事务由调用方
+    提交。基金级明细走 COPY（~450 万行，executemany 会慢一个量级），
+    返回 (基金行数, 聚合行数=cell+curve)。"""
+    with conn.cursor() as cur:
+        for table in ("fund_start_sweep_cell", "fund_start_sweep_curve",
+                      "fund_start_sweep_fund"):
+            cur.execute(f"DELETE FROM {table}")
+        nf = 0
+        if fund_rows:
+            cols = ", ".join(START_SWEEP_FUND_COLS)
+            with cur.copy(f"COPY fund_start_sweep_fund ({cols}) FROM STDIN") as cp:
+                for row in fund_rows:
+                    cp.write_row(row)
+                    nf += 1
+        if cell_rows:
+            cols = ", ".join(START_SWEEP_CELL_COLS)
+            with cur.copy(f"COPY fund_start_sweep_cell ({cols}) FROM STDIN") as cp:
+                for row in cell_rows:
+                    cp.write_row(row)
+        if curve_rows:
+            cols = ", ".join(START_SWEEP_CURVE_COLS)
+            with cur.copy(f"COPY fund_start_sweep_curve ({cols}) FROM STDIN") as cp:
+                for row in curve_rows:
+                    cp.write_row(row)
+        cur.execute(_START_SWEEP_META_UPSERT,
+                    ((params or {}).get("fund_count"), nf,
+                     json.dumps(params or {}, ensure_ascii=False)))
+    return nf, len(cell_rows) + len(curve_rows)
+
+
 if __name__ == "__main__":
     main()

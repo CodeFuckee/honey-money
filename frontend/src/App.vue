@@ -14,6 +14,7 @@ import * as echarts from 'echarts/core'
 import { CandlestickChart, BarChart, LineChart, ScatterChart } from 'echarts/charts'
 import { mountDca3DScatter } from './dca3d'
 import BollLadderView from './BollLadderView.vue'
+import StartSweepView from './StartSweepView.vue'
 import { GridComponent, TooltipComponent, DataZoomComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
@@ -56,6 +57,7 @@ const ROUTE_BY_NAV = {
   'src-ef': '/data/eastmoney', funds: '/data/funds', tasks: '/tasks',
   fundDca: '/data/fund-dca', dcaPlan: '/data/dca-plan',
   bollLadder: '/data/boll-ladder',
+  startSweep: '/data/start-sweep',
   market: '/data/market-compare',
   crises: '/data/crises',
   backtest: '/backtest', learn: '/learn', stock: '/stock', fund: '/fund',
@@ -4118,7 +4120,7 @@ watch(
               { id: 'backtest', label: '回测' }, { id: 'learn', label: '教学' },
               { id: 'settings', label: '设置' }])"
             :key="n.id" class="nav-item"
-              :class="{ active: activeNav === n.id, 'sub-active': (activeNav.startsWith('src-') || activeNav === 'stock' || activeNav === 'funds' || activeNav === 'fund' || activeNav === 'fundDca' || activeNav === 'dcaPlan' || activeNav === 'bollLadder' || activeNav === 'market' || activeNav === 'crises') && n.id === 'data' }"
+              :class="{ active: activeNav === n.id, 'sub-active': (activeNav.startsWith('src-') || activeNav === 'stock' || activeNav === 'funds' || activeNav === 'fund' || activeNav === 'fundDca' || activeNav === 'dcaPlan' || activeNav === 'bollLadder' || activeNav === 'startSweep' || activeNav === 'market' || activeNav === 'crises') && n.id === 'data' }"
             :title="sidebarCollapsed ? n.label : null"
             @click="setNav(n.id)">
             <svg v-if="n.id === 'dash'" class="nav-icon" viewBox="0 0 20 20" fill="none">
@@ -4187,6 +4189,20 @@ watch(
                 <path d="M2.5 13.8c2.5-4.5 5-4.5 7.5 0s5 4.5 7.5 0" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.55"/>
               </svg>
               BOLL 梯度回测</button>
+            <button class="src-item" :class="{ active: activeNav === 'startSweep' }"
+              :title="sidebarCollapsed ? '任意起点胜率' : null" @click="setNav('startSweep')">
+              <svg class="src-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <rect x="2.5" y="3" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.4"/>
+                <rect x="8" y="3" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.4" opacity="0.55"/>
+                <rect x="13.5" y="3" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.4" opacity="0.3"/>
+                <rect x="2.5" y="8.5" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.4" opacity="0.7"/>
+                <rect x="8" y="8.5" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.4" opacity="0.85"/>
+                <rect x="13.5" y="8.5" width="4" height="4" rx="0.8" stroke="currentColor" stroke-width="1.4"/>
+                <rect x="2.5" y="14" width="4" height="3" rx="0.8" stroke="currentColor" stroke-width="1.4" opacity="0.4"/>
+                <rect x="8" y="14" width="4" height="3" rx="0.8" stroke="currentColor" stroke-width="1.4" opacity="0.6"/>
+                <rect x="13.5" y="14" width="4" height="3" rx="0.8" stroke="currentColor" stroke-width="1.4" opacity="0.9"/>
+              </svg>
+              任意起点胜率</button>
             <button class="src-item" :class="{ active: activeNav === 'dcaPlan' }"
               :title="sidebarCollapsed ? '定投计划' : null" @click="setNav('dcaPlan')">
               <svg class="src-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -5915,6 +5931,12 @@ watch(
                6 组配比矩阵横向对比——独立组件 BollLadderView.vue） ===== -->
           <template v-else-if="activeNav === 'bollLadder'">
             <BollLadderView />
+          </template>
+
+          <!-- ===== 任意起点胜率（数据子页：/api/funds/dca/start-sweep；
+               全史起点月 × 持有时长的盈利概率——独立组件 StartSweepView.vue） ===== -->
+          <template v-else-if="activeNav === 'startSweep'">
+            <StartSweepView />
           </template>
 
           <!-- ===== 519 vs 924 行情对比（数据子页：/api/market/519-924；
