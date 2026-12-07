@@ -1055,6 +1055,11 @@ class TestDcaPlanPage:
 _TRAIL_GRID = [(10, 5), (15, 5), (15, 10), (20, 5), (20, 10), (20, 15),
                (25, 5), (25, 10), (25, 15), (30, 5), (30, 10), (30, 15)]
 
+_STAGED_KEYS = [("staged_20_35", "分批(20%½/35%清)"),
+                ("staged_25_40", "分批(25%½/40%清)"),
+                ("staged_203050", "分批(20%⅓/30%⅓/50%清)"),
+                ("staged_152540", "分批(15%⅓/25%⅓/40%清)")]
+
 
 def _tp_row(rounds, hold, realized, xirr_disc, exits=None):
     return {"rounds": rounds, "avg_hold_days": hold, "invested": 71000.0,
@@ -1064,9 +1069,16 @@ def _tp_row(rounds, hold, realized, xirr_disc, exits=None):
             "exits": exits or []}
 
 
-def _ex(date, nav, pr, net, hold):
+def _ex_c(date, nav, pr, net, hold):
+    """清仓止盈点（kind=clear）。"""
     return {"date": date, "hold_days": hold, "pr": pr, "nav": nav,
-            "invested": 71000.0, "net": net}
+            "invested": 71000.0, "net": net, "kind": "clear"}
+
+
+def _ex_p(date, nav, pr, fraction):
+    """部分止盈点（kind=partial，五十五轮分批止盈）。"""
+    return {"date": date, "pr": pr, "nav": nav, "fraction": fraction,
+            "kind": "partial"}
 
 
 TP_COMPARE_BODY = {
@@ -1079,6 +1091,8 @@ TP_COMPARE_BODY = {
         + [{"key": f"trail_{a}_{r}",
             "label": f"移动(激活{a}%/回撤{r}pp)", "kind": "trailing"}
            for a, r in _TRAIL_GRID]
+        + [{"key": k, "label": lb, "kind": "staged"}
+           for k, lb in _STAGED_KEYS]
         + [{"key": "none", "label": "不止盈(拿到最后)", "kind": "none"}]),
     "windows": {
         "w10": {"label": "近10年", "start": "2016-12-04",
@@ -1086,30 +1100,50 @@ TP_COMPARE_BODY = {
                 "best": ["fixed30"],
                 "rows": dict(
                     [("fixed30", _tp_row(3, 1128.3, 19071.0, 0.1101, [
-                        _ex("2017-11-13", 1.2922, 0.3072, 902.0, 343),
-                        _ex("2020-07-03", 1.4440, 0.3006, 4031.0, 945)])),
+                        _ex_c("2017-11-13", 1.2922, 0.3072, 902.0, 343),
+                        _ex_c("2020-07-03", 1.4440, 0.3006, 4031.0, 945)])),
                      ("none", _tp_row(0, None, 0.0, 0.0423))]
+                    + [(k, _tp_row(1, 1309.0, 8113.0, 0.0722,
+                                   [_ex_c("2020-07-06", 1.5201, 0.5500,
+                                          1279.0, 1309),
+                                    _ex_p("2017-08-28", 1.2260, 0.2022, 0.5),
+                                    _ex_p("2017-11-13", 1.2922, 0.3072, 0.5)])
+                        if k == "staged_20_35"
+                        else (k, _tp_row(0, None, 0.0, 0.05 + i * 0.004)))
+                       for i, (k, _lb) in enumerate(_STAGED_KEYS)]
                     + [(f"trail_{a}_{r}",
                         _tp_row(4, 865.0, 15697.0,
                                 0.0655 + (a + r) / 2000,
-                                [_ex("2018-02-09", 1.2226, 0.2368, 701.0, 431),
-                                 _ex("2020-02-03", 1.2004, 0.0794, 1036.0, 704),
-                                 _ex("2021-02-26", 1.7494, 0.3925, 964.0, 361)]
+                                [_ex_c("2018-02-09", 1.2226, 0.2368, 701.0, 431),
+                                 _ex_c("2020-02-03", 1.2004, 0.0794, 1036.0, 704),
+                                 _ex_c("2021-02-26", 1.7494, 0.3925, 964.0, 361)]
                                 if (a, r) == (20, 10) else []))
                        for a, r in _TRAIL_GRID])},
         "full": {"label": "全史", "start": "2013-10-29", "end": "2026-12-04",
                  "best": ["trail_25_15", "trail_30_15"],
                  "rows": dict(
                      [("fixed30", _tp_row(5, 895.0, 25814.0, 0.1609, [
-                         _ex("2017-11-13", 1.2922, 0.3072, 902.0, 343),
-                         _ex("2020-07-03", 1.4440, 0.3006, 4031.0, 945),
-                         _ex("2026-04-29", 1.6959, 0.3018, 14138.0, 2095)])),
+                         _ex_c("2017-11-13", 1.2922, 0.3072, 902.0, 343),
+                         _ex_c("2020-07-03", 1.4440, 0.3006, 4031.0, 945),
+                         _ex_c("2026-04-29", 1.6959, 0.3018, 14138.0, 2095)])),
                       ("none", _tp_row(0, None, 0.0, 0.0863))]
+                     + [(k, _tp_row(2, 950.0, 15400.0, 0.1622,
+                                    [_ex_c("2020-07-06", 1.5201, 0.5500,
+                                           1279.0, 1309),
+                                     _ex_c("2026-06-18", 1.8000, 0.5200,
+                                           3600.0, 715),
+                                     _ex_p("2017-08-28", 1.2260, 0.2022, 0.5),
+                                     _ex_p("2017-11-13", 1.2922, 0.3072, 0.5),
+                                     _ex_p("2026-01-06", 1.6400, 0.2640, 0.5)])
+                        if k == "staged_20_35"
+                        else (k, _tp_row(1, 900.0, 7000.0,
+                                         0.14 + i * 0.003)))
+                       for i, (k, _lb) in enumerate(_STAGED_KEYS)]
                      + [(f"trail_{a}_{r}",
                          _tp_row(4, 1166.0, 37324.0,
                                  0.2766 if r == 15 and a >= 25
                                  else 0.14 + (a + r) / 2000,
-                                 [_ex("2021-02-26", 1.7494, 0.3925, 964.0, 361)]
+                                 [_ex_c("2021-02-26", 1.7494, 0.3925, 964.0, 361)]
                                  if (a, r) == (20, 10) else []))
                         for a, r in _TRAIL_GRID])},
     },
@@ -1118,7 +1152,7 @@ TP_COMPARE_BODY = {
 
 @pytest.fixture
 def mock_tp_compare(page):
-    """止盈策略对比接口桩：记录请求 URL，返回双窗口 14 策略payload。"""
+    """止盈策略对比接口桩：记录请求 URL，返回双窗口 18 策略 payload。"""
     calls = []
 
     def handler(route):
@@ -1134,8 +1168,9 @@ class TestDcaTpCompareCard:
     def test_tp_compare_card_renders_tables_and_best(self, servers, page,
                                                      mock_plan,
                                                      mock_tp_compare):
-        """E2E-529 P0（五十一轮）：计划页「止盈策略对比」卡——双窗口表各
-        14 策略行、近10年最优高亮 1 行（固定 30%）、全史最优高亮 2 行
+        """E2E-529 P0（五十一轮；五十五轮起 18 行含分批止盈）：计划页
+        「止盈策略对比」卡——双窗口表各 18 策略行、近10年最优高亮 1 行
+        （固定 30%）、全史最优高亮 2 行
         （移动 25/15 与 30/15 打平）、结论注记含双方标签、请求带 code。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
@@ -1148,7 +1183,7 @@ class TestDcaTpCompareCard:
         tables = card.locator("table")
         expect(tables).to_have_count(2)
         for i in range(2):
-            expect(tables.nth(i).locator("tbody tr")).to_have_count(14)
+            expect(tables.nth(i).locator("tbody tr")).to_have_count(18)
         best_tags = card.locator("[data-tp-best]")
         expect(best_tags).to_have_count(3)
         w10_table = tables.nth(0)
@@ -1227,10 +1262,13 @@ class TestDcaTpCompareCard:
         expect(chart.locator("canvas").first).to_be_visible(timeout=5_000)
         names = page.evaluate(
             "window.__tpCompareChart?.getOption()?.series?.map(s => s.name)")
-        assert names == ["回测复权净值", "止盈点"], names
+        assert names == ["回测复权净值", "止盈点", "部分止盈"], names
         markers = page.evaluate(
             "window.__tpCompareChart?.getOption()?.series[1]?.data")
-        assert len(markers) == 2, markers   # fixed30 w10 桩 2 个止盈点
+        assert len(markers) == 2, markers   # fixed30 w10 桩 2 个清仓点
+        partials = page.evaluate(
+            "window.__tpCompareChart?.getOption()?.series[2]?.data")
+        assert len(partials) == 0, partials   # 固定止盈无部分止盈点
         x_len = page.evaluate(
             "window.__tpCompareChart?.getOption()?.series[0]?.data?.length")
         assert x_len and x_len > 2000   # 近10年窗口净值序列已切片渲染
@@ -1259,3 +1297,55 @@ class TestDcaTpCompareCard:
             timeout=5_000)
         assert n_calls and "/navs" in n_calls[0]
 
+
+    def test_tp_compare_chart_staged_partial_and_clear_markers(
+            self, servers, page, mock_plan, mock_tp_compare):
+        """E2E-531 P0（五十五轮）：分批止盈的净值图双标记——红色三角=
+        清仓轮、橙色小三角=部分止盈；点分批行（staged_20_35）→ 清仓 1 +
+        部分 2；卡内注明当前策略止盈点个数与部分止盈次数；不止盈双系列
+        归零。"""
+        _, frontend_port = servers
+
+        def navs_handler(route):
+            navs = []
+            d = datetime.date(2016, 12, 5)
+            i = 0
+            while d <= datetime.date(2026, 12, 4):
+                if d.weekday() < 5:
+                    navs.append({"date": d.isoformat(),
+                                 "unit_nav": round(1.0 + i * 0.001, 4),
+                                 "accum_nav": round(1.05 + i * 0.0012, 4),
+                                 "pct_chg": 0.1, "unit_money": None,
+                                 "source": "em"})
+                    i += 1
+                d += datetime.timedelta(days=1)
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"status": "up", "code": "000311",
+                                           "count": len(navs), "navs": navs,
+                                           "risk": None}))
+
+        page.route("**/api/funds/000311/navs*", navs_handler)
+        _open_plan(page, frontend_port)
+        chart = page.locator("[data-tp-chart]")
+        expect(chart.locator("canvas").first).to_be_visible(timeout=5_000)
+
+        # 点近10年表分批行 → 清仓 1 个（红三角）+ 部分止盈 2 个（橙三角）
+        w10 = page.locator("[data-tp-compare] table").nth(0)
+        w10.locator("tbody tr", has_text="分批(20%½/35%清)").first.click()
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 1",
+            timeout=5_000)
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[2]?.data?.length === 2",
+            timeout=5_000)
+        # 卡内注明：3 个止盈点（含部分止盈 2 次）
+        note = page.locator("[data-tp-compare] [data-tp-chart-note]")
+        expect(note).to_contain_text("3 个止盈点")
+        expect(note).to_contain_text("部分止盈 2 次")
+
+        # 不止盈行 → 双散点归零
+        w10.locator("tbody tr", has_text="不止盈").first.click()
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 0"
+            " && window.__tpCompareChart?.getOption()?.series[2]?.data?.length === 0",
+            timeout=5_000)

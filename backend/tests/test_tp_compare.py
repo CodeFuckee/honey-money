@@ -22,7 +22,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.dca_backtest import FeeSchedule, simulate_multi  # noqa: E402
-from app.tp_compare import (GRID_ACT, GRID_RET, compute_tp_compare,  # noqa: E402
+from app.tp_compare import (GRID_ACT, GRID_RET, STAGED_DEFS,  # noqa: E402
+                            compute_tp_compare, simulate_staged,
                             simulate_tp_variant)
 
 DEAD_DSN = "postgresql://nobody:x@127.0.0.1:59999/none"
@@ -197,22 +198,109 @@ class TestTrailingSemantics:
             simulate_tp_variant(dates, adj, None, activation=0.15)
 
 
+class TestStagedTp:
+    """分批止盈（五十五轮）：锚定 / 部分赎回语义 / 档位一次性 / 跳空穿档。"""
+
+    def test_anchor_single_tranche_is_fixed_tp(self):
+        """单档 (0.30, 1.0) 分批 ≡ 引擎固定止盈逐字段全等（gross+nom）。"""
+        g = _anchor_growth()
+        dates, adj = _series(g)
+        for fee in (None, NOM_FEE):
+            ref = simulate_multi(dates, adj, fee, (0.30,),
+                                 method="pl_ladder_stop")[0.30]
+            mine = simulate_staged(dates, adj, fee,
+                                   tranches=((0.30, 1.0),))
+            mine.pop("partials", None)
+            assert mine == ref
+            assert ref["rounds"] >= 2
+
+    def test_partial_sell_halves_position_keeps_pr(self):
+        """20% 档卖半仓：仓位/成本同比例缩水、pr 不变（不会连环触发）、
+        档位每轮只触发一次；回落不重复卖。"""
+        g = np.zeros(70)
+        g[31:50] = 0.01    # 2月连涨：首日 pr≥20% 部分止盈
+        g[50:60] = -0.01   # 回落：20% 档已消耗，不再卖
+        g[60:70] = 0.0
+        dates, adj = _series(g)
+        res = simulate_staged(dates, adj, None,
+                              tranches=((0.20, 0.5), (0.35, 1.0)))
+        assert res["rounds"] == 0          # 未到 35% 清仓档
+        assert len(res["partials"]) == 1   # 20% 档只触发一次
+        d, pr, f, navv = res["partials"][0]
+        assert f == 0.5
+        assert pr == pytest.approx(1.01 ** 19 - 1, abs=5e-5)  # 首个 ≥20% 日
+        # 部分止盈现金流 = 买入 + 半仓赎回 + 期末清算
+        pos_flows = [fl for fl in res["flows"] if fl[1] > 0]
+        assert len(pos_flows) == 2
+        assert res["realized"] > 0         # 半仓落袋为正
+        # realized 按 finalize 惯例圆整 2 位（引擎同款）
+        assert res["realized"] == pytest.approx(
+            pos_flows[0][1] - 500.0, abs=0.01)   # 落袋 − 半仓成本（无费）
+
+    def test_gap_through_two_tranches_same_day(self):
+        """单日跳空直接穿两档：当日依序部分止盈 + 清仓，rounds=1。"""
+        g = np.zeros(60)
+        g[31:45] = 0.005   # 爬到 ~7%
+        g[45] = 0.28       # 单日暴涨穿 20% 与 35% 两档
+        dates, adj = _series(g)
+        res = simulate_staged(dates, adj, None,
+                              tranches=((0.20, 0.5), (0.35, 1.0)))
+        assert res["rounds"] == 1
+        assert len(res["partials"]) == 1
+        assert res["partials"][0][0] == res["round_events"][0][0]  # 同日
+        assert res["last_tp"] is not None
+
+    def test_clear_resets_tranche_index(self):
+        """清仓开新一轮后档位表重置：新轮 20% 档可再次部分止盈。"""
+        g = np.zeros(150)
+        g[31:45] = 0.005
+        g[45] = 0.28       # 第一轮：跳空穿两档清仓
+        g[46:60] = 0.0     # 新轮 4/1 首买（invested=0 → 1×）
+        g[91:110] = 0.01   # 第二轮涨到 ~20%+ 部分止盈
+        dates, adj = _series(g)
+        res = simulate_staged(dates, adj, None,
+                              tranches=((0.20, 0.5), (0.35, 1.0)))
+        assert res["rounds"] == 1
+        assert len(res["partials"]) == 2   # 两轮各触发一次 20% 档
+        assert res["partials"][0][0] != res["partials"][1][0]
+        assert pd.Timestamp(res["partials"][1][0]) >= pd.Timestamp("2024-04-01")
+
+    def test_staged_rows_exits_kinds(self):
+        """compute 层 staged 行 exits 带 kind（clear=清仓轮、partial=部分
+        止盈），clear 条数 = rounds。"""
+        nav = _nav_frame(_anchor_growth())
+        out = compute_tp_compare(nav, {"name": "测试A", "fund_type":
+                                       "指数型-股票"},
+                                 method="pl_ladder_stop")
+        row = out["windows"]["full"]["rows"]["staged_20_35"]
+        kinds = {e["kind"] for e in row["exits"]}
+        assert kinds <= {"clear", "partial"}
+        assert sum(1 for e in row["exits"]
+                   if e["kind"] == "clear") == row["rounds"]
+        for e in row["exits"]:
+            if e["kind"] == "partial":
+                assert e["fraction"] in (0.5,)
+                assert e["nav"] > 0
+
+
 # ===== compute_tp_compare =====
 
 class TestComputeTpCompare:
-    def test_fourteen_strategies_two_windows(self):
+    def test_eighteen_strategies_two_windows(self):
+        """五十五轮起含分批止盈家族：14 + 4 staged = 18。"""
         nav = _nav_frame(_anchor_growth())
         out = compute_tp_compare(nav, {"name": "测试A", "fund_type":
                                        "指数型-股票"},
                                  method="pl_ladder_stop")
         assert out["status"] == "up"
-        assert len(out["strategies"]) == 14
+        assert len(out["strategies"]) == 18
         kinds = {s["kind"] for s in out["strategies"]}
-        assert kinds == {"fixed", "trailing", "none"}
+        assert kinds == {"fixed", "trailing", "staged", "none"}
         keys = {s["key"] for s in out["strategies"]}
         assert keys == {"fixed30", "none"} | {
             f"trail_{int(a * 100)}_{int(r * 100)}"
-            for a in GRID_ACT for r in GRID_RET if r < a}
+            for a in GRID_ACT for r in GRID_RET if r < a} | \
+            {d[0] for d in STAGED_DEFS}
         assert set(out["windows"]) == {"w10", "full"}
         for w in out["windows"].values():
             assert set(w["rows"]) == keys
@@ -293,6 +381,7 @@ class TestComputeTpCompare:
             assert ex["invested"] == ev[5]
             assert ex["net"] == ev[8]
             assert ex["hold_days"] == ev[1]
+            assert ex["kind"] == "clear"
         assert out["windows"]["full"]["rows"]["none"]["exits"] == []
         # trailing 策略也有 exits（移动止盈触发点）
         assert len(out["windows"]["w10"]["rows"]["trail_20_10"]["exits"]) == \

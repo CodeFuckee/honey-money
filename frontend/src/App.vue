@@ -1682,6 +1682,13 @@ const tpBestLabels = wk => {
     .map(k => b.strategies.find(s => s.key === k)?.label || k)
     .join(' 与 ')
 }
+// 当前选中策略的部分止盈次数（分批止盈，五十五轮；其余策略恒 0）
+const tpPartialsCount = computed(() => {
+  const b = tpCompare.value.body
+  if (!b) return 0
+  const exits = b.windows[tpChartWk.value]?.rows[tpChartKey.value]?.exits || []
+  return exits.filter(e => e.kind === 'partial').length
+})
 const tpCompareNote = computed(() => {
   const b = tpCompare.value.body
   if (!b) return ''
@@ -1737,11 +1744,14 @@ function renderTpCompareChart() {
   const row = w.rows[tpChartKey.value] || {}
   const exits = row.exits || []
   const exitByDate = {}
-  const points = []
+  const clearPts = []
+  const partPts = []
   for (const e of exits) {
     exitByDate[e.date] = e
     const i = wd.indexOf(e.date)   // 引擎止盈日必为该基金净值日，精确命中
-    if (i >= 0) points.push([e.date, e.nav])
+    if (i < 0) continue
+    if (e.kind === 'partial') partPts.push([e.date, e.nav])
+    else clearPts.push([e.date, e.nav])
   }
   tpChartInstance = echarts.init(tpChartEl.value)
   tpChartInstance.setOption({
@@ -1753,11 +1763,15 @@ function renderTpCompareChart() {
         const line = arr.find(p => p.seriesName === '回测复权净值')
         let html = `${arr[0].axisValue}<br/>复权净值 ${line && line.data != null ? Number(line.data).toFixed(4) : '—'}`
         const e = exitByDate[arr[0].axisValue]
-        if (e) html += `<br/><span style="color:#da1e28">▲ 止盈</span> 持有 ${e.hold_days} 天 · 浮盈 ${(e.pr * 100).toFixed(1)}% · 落袋 ${Math.round(e.net).toLocaleString()} 元`
+        if (e && e.kind === 'partial') {
+          html += `<br/><span style="color:#ff832b">△ 部分止盈</span> 卖 ${(e.fraction * 100).toFixed(0)}% 份额 · 浮盈 ${(e.pr * 100).toFixed(1)}%`
+        } else if (e) {
+          html += `<br/><span style="color:#da1e28">▲ 止盈</span> 持有 ${e.hold_days} 天 · 浮盈 ${(e.pr * 100).toFixed(1)}% · 落袋 ${Math.round(e.net).toLocaleString()} 元`
+        }
         return html
       },
     },
-    legend: { data: ['回测复权净值', '止盈点'], top: 0 },
+    legend: { data: ['回测复权净值', '止盈点', '部分止盈'], top: 0 },
     grid: { left: 64, right: 20, top: 30, bottom: 52 },
     xAxis: { type: 'category', data: wd, boundary: false,
              axisLabel: { fontSize: 10 } },
@@ -1769,8 +1783,10 @@ function renderTpCompareChart() {
     series: [
       { name: '回测复权净值', type: 'line', data: wa,
         showSymbol: false, lineStyle: { width: 1.4, color: '#0f62fe' } },
-      { name: '止盈点', type: 'scatter', data: points, symbol: 'triangle',
+      { name: '止盈点', type: 'scatter', data: clearPts, symbol: 'triangle',
         symbolSize: 13, itemStyle: { color: '#da1e28' } },
+      { name: '部分止盈', type: 'scatter', data: partPts, symbol: 'triangle',
+        symbolSize: 9, symbolRotate: 180, itemStyle: { color: '#ff832b' } },
     ],
   })
   window.__tpCompareChart = tpChartInstance   // E2E 断言钩子
@@ -5718,11 +5734,11 @@ watch(
                 </div>
                 <div ref="tpChartEl" class="dca-nav-chart" data-tp-chart
                   style="width: 100%; height: 320px"></div>
-                <p class="note" style="margin: 4px 0 0">
+                <p class="note" data-tp-chart-note style="margin: 4px 0 0">
                   当前查看：{{ tpChartWk === 'w10' ? '近10年' : '全史' }} ·
                   {{ tpCompare.body.strategies.find(s => s.key === tpChartKey)?.label }}
-                  · {{ (tpCompare.body.windows[tpChartWk].rows[tpChartKey]?.exits || []).length }} 个止盈点
-                  （不止盈策略无标记；净值曲线 = 回测复权口径，与止盈点同刻度可直读）
+                  · {{ (tpCompare.body.windows[tpChartWk].rows[tpChartKey]?.exits || []).length }} 个止盈点<template v-if="tpPartialsCount">（其中部分止盈 {{ tpPartialsCount }} 次）</template>
+                  （不止盈策略无标记；净值曲线 = 回测复权口径，与止盈点同刻度可直读；红▲=清仓轮、橙△=部分止盈）
                 </p>
                 <p class="note" data-tp-note style="margin: 0">{{ tpCompareNote }}</p>
               </div>
