@@ -71,7 +71,8 @@ backend/            Python 后端（FastAPI）
                       当轮浮盈峰值 ≥ 激活线后武装、从峰值回撤满回撤线当日
                       全仓清仓开新一轮；compute_tp_compare 纯计算编排 +
                       fetch_tp_compare DB 编排（降级 200 同族），计划页
-                      「止盈策略对比」卡消费）
+                      「止盈策略对比」卡消费；exits 止盈点字段（五十三轮）
+                      供计划页净值趋势图叠散点标记）
   app/risk_metrics.py 基金风险/波动指标纯函数（年化/下行波动率、最大回撤、
                       夏普、60 日滚动波动率及历史分位；复权口径 √252 年化；
                       定投日更顺带全量重算落 fund_risk_metrics）

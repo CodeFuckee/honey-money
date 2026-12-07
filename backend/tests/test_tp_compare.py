@@ -272,6 +272,32 @@ class TestComputeTpCompare:
         assert out["status"] == "up"
         assert out["method"] == "pl_ladder_stop"
 
+    def test_exits_match_engine_round_events(self):
+        """exits（净值趋势图止盈点）= disc 口径 round_events 的精简投影：
+        条数 = 轮次、字段与引擎逐位一致；不止盈 exits 为空。"""
+        g = _anchor_growth()
+        nav = _nav_frame(g)
+        out = compute_tp_compare(nav, {"name": "测试A", "fund_type":
+                                       "指数型-股票"},
+                                 method="pl_ladder_stop")
+        row = out["windows"]["full"]["rows"]["fixed30"]
+        _, adj = _series(g)
+        dates = pd.DatetimeIndex(pd.to_datetime(nav["nav_date"]))
+        ref = simulate_multi(dates, adj, DISC_FEE, (0.30,),
+                             method="pl_ladder_stop")[0.30]
+        assert len(row["exits"]) == ref["rounds"] == row["rounds"]
+        for ex, ev in zip(row["exits"], ref["round_events"]):
+            assert ex["date"] == ev[0]
+            assert ex["nav"] == ev[4]
+            assert ex["pr"] == ev[3]
+            assert ex["invested"] == ev[5]
+            assert ex["net"] == ev[8]
+            assert ex["hold_days"] == ev[1]
+        assert out["windows"]["full"]["rows"]["none"]["exits"] == []
+        # trailing 策略也有 exits（移动止盈触发点）
+        assert len(out["windows"]["w10"]["rows"]["trail_20_10"]["exits"]) == \
+            out["windows"]["w10"]["rows"]["trail_20_10"]["rounds"]
+
     def test_short_nav_down(self):
         nav = _nav_frame(np.full(1, 0.001))
         out = compute_tp_compare(nav, {"name": "测试A", "fund_type":

@@ -46,6 +46,7 @@
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
+import datetime
 import json
 import re
 from urllib.parse import parse_qs, urlparse
@@ -1055,11 +1056,17 @@ _TRAIL_GRID = [(10, 5), (15, 5), (15, 10), (20, 5), (20, 10), (20, 15),
                (25, 5), (25, 10), (25, 15), (30, 5), (30, 10), (30, 15)]
 
 
-def _tp_row(rounds, hold, realized, xirr_disc):
+def _tp_row(rounds, hold, realized, xirr_disc, exits=None):
     return {"rounds": rounds, "avg_hold_days": hold, "invested": 71000.0,
             "realized": realized, "profit_rate": 0.2575,
             "xirr_gross": xirr_disc + 0.002, "xirr_disc": xirr_disc,
-            "xirr_nom": xirr_disc - 0.002, "last_tp": "2026-04-29"}
+            "xirr_nom": xirr_disc - 0.002, "last_tp": "2026-04-29",
+            "exits": exits or []}
+
+
+def _ex(date, nav, pr, net, hold):
+    return {"date": date, "hold_days": hold, "pr": pr, "nav": nav,
+            "invested": 71000.0, "net": net}
 
 
 TP_COMPARE_BODY = {
@@ -1078,20 +1085,32 @@ TP_COMPARE_BODY = {
                 "end": "2026-12-04",
                 "best": ["fixed30"],
                 "rows": dict(
-                    [("fixed30", _tp_row(3, 1128.3, 19071.0, 0.1101)),
+                    [("fixed30", _tp_row(3, 1128.3, 19071.0, 0.1101, [
+                        _ex("2017-11-13", 1.2922, 0.3072, 902.0, 343),
+                        _ex("2020-07-03", 1.4440, 0.3006, 4031.0, 945)])),
                      ("none", _tp_row(0, None, 0.0, 0.0423))]
-                    + [(f"trail_{a}_{r}", _tp_row(4, 865.0, 15697.0,
-                                                  0.0655 + (a + r) / 2000))
+                    + [(f"trail_{a}_{r}",
+                        _tp_row(4, 865.0, 15697.0,
+                                0.0655 + (a + r) / 2000,
+                                [_ex("2018-02-09", 1.2226, 0.2368, 701.0, 431),
+                                 _ex("2020-02-03", 1.2004, 0.0794, 1036.0, 704),
+                                 _ex("2021-02-26", 1.7494, 0.3925, 964.0, 361)]
+                                if (a, r) == (20, 10) else []))
                        for a, r in _TRAIL_GRID])},
         "full": {"label": "全史", "start": "2013-10-29", "end": "2026-12-04",
                  "best": ["trail_25_15", "trail_30_15"],
                  "rows": dict(
-                     [("fixed30", _tp_row(5, 895.0, 25814.0, 0.1609)),
+                     [("fixed30", _tp_row(5, 895.0, 25814.0, 0.1609, [
+                         _ex("2017-11-13", 1.2922, 0.3072, 902.0, 343),
+                         _ex("2020-07-03", 1.4440, 0.3006, 4031.0, 945),
+                         _ex("2026-04-29", 1.6959, 0.3018, 14138.0, 2095)])),
                       ("none", _tp_row(0, None, 0.0, 0.0863))]
                      + [(f"trail_{a}_{r}",
                          _tp_row(4, 1166.0, 37324.0,
                                  0.2766 if r == 15 and a >= 25
-                                 else 0.14 + (a + r) / 2000))
+                                 else 0.14 + (a + r) / 2000,
+                                 [_ex("2021-02-26", 1.7494, 0.3925, 964.0, 361)]
+                                 if (a, r) == (20, 10) else []))
                         for a, r in _TRAIL_GRID])},
     },
 }
@@ -1172,4 +1191,71 @@ class TestDcaTpCompareCard:
         # 其余计划区块不受影响
         expect(page.locator("[data-nav-info]")).to_be_visible()
         assert console_errors == []
+
+    def test_tp_compare_chart_nav_line_and_exit_markers(self, servers, page,
+                                                        mock_plan,
+                                                        mock_tp_compare):
+        """E2E-530 P0（五十三轮）：对比卡净值趋势图——复权净值线 +
+        止盈点三角标记（默认固定30%·近10年 2 个标记）；点表格行切换
+        策略（trail_20_10 → 3 个标记），切「全史」窗口数据随之变化；
+        不止盈策略无标记。"""
+        _, frontend_port = servers
+        n_calls = []
+
+        def navs_handler(route):
+            n_calls.append(route.request.url)
+            navs = []
+            d = datetime.date(2016, 12, 5)
+            i = 0
+            while d <= datetime.date(2026, 12, 4):
+                if d.weekday() < 5:   # 工作日净值序列
+                    navs.append({"date": d.isoformat(),
+                                 "unit_nav": round(1.0 + i * 0.001, 4),
+                                 "accum_nav": round(1.05 + i * 0.0012, 4),
+                                 "pct_chg": 0.1, "unit_money": None,
+                                 "source": "em"})
+                    i += 1
+                d += datetime.timedelta(days=1)
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"status": "up", "code": "000311",
+                                           "count": len(navs), "navs": navs,
+                                           "risk": None}))
+
+        page.route("**/api/funds/000311/navs*", navs_handler)
+        _open_plan(page, frontend_port)
+        chart = page.locator("[data-tp-chart]")
+        expect(chart.locator("canvas").first).to_be_visible(timeout=5_000)
+        names = page.evaluate(
+            "window.__tpCompareChart?.getOption()?.series?.map(s => s.name)")
+        assert names == ["回测复权净值", "止盈点"], names
+        markers = page.evaluate(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data")
+        assert len(markers) == 2, markers   # fixed30 w10 桩 2 个止盈点
+        x_len = page.evaluate(
+            "window.__tpCompareChart?.getOption()?.series[0]?.data?.length")
+        assert x_len and x_len > 2000   # 近10年窗口净值序列已切片渲染
+
+        # 点表格行切策略：trail_20_10 → 3 个标记；不止盈 → 0 个
+        w10 = page.locator("[data-tp-compare] table").nth(0)
+        w10.locator("tbody tr",
+                    has_text="移动(激活20%/回撤10pp)").first.click()
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 3",
+            timeout=5_000)
+        w10.locator("tbody tr", has_text="不止盈").first.click()
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 0",
+            timeout=5_000)
+
+        # 切「全史」窗口（策略仍是不止盈 → 0 标记），再在全史表点固定30%
+        # → 全史 3 个标记 + 窗口按钮激活态
+        page.locator('[data-tp-chart-wk="full"]').click()
+        expect(page.locator('[data-tp-chart-wk="full"]')
+               ).to_have_class(re.compile("active"))
+        full_tbl = page.locator("[data-tp-compare] table").nth(1)
+        full_tbl.locator("tbody tr", has_text="固定 30% 止盈").first.click()
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 3",
+            timeout=5_000)
+        assert n_calls and "/navs" in n_calls[0]
 

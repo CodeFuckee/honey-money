@@ -204,6 +204,12 @@ def _run_strategy(prep, fee_map: dict, d: dict, method: str,
                 "realized": res["realized"],
                 "profit_rate": res["profit_rate"],
                 "last_tp": res["last_tp"],
+                # 净值趋势图止盈点（五十三轮）：disc 口径 round_events 的
+                # 精简投影 (date, hold_days, pr, nav, invested, net)——
+                # 前端画散点标记与 tooltip（nav 与复权净值同链同刻度）
+                "exits": [{"date": e[0], "hold_days": e[1], "pr": e[3],
+                           "nav": e[4], "invested": e[5], "net": e[8]}
+                          for e in ev],
             })
     return row
 

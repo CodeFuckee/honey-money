@@ -1658,6 +1658,7 @@ async function loadTpCompare(code) {
     tpCompare.value = body.status === 'up'
       ? { status: 'up', body }
       : { status: 'down', detail: body.detail || '数据不可用', body: null }
+    if (tpCompare.value.status === 'up') loadTpNavs(code)
   } catch (e) {
     _tpCompareCode = null
     tpCompare.value = { status: 'down', detail: apiErrMsg(e), body: null }
@@ -1688,6 +1689,96 @@ const tpCompareNote = computed(() => {
     + `${tpBestLabels('full')} 最优`
     + (same ? '——两个窗口一致指向该策略（单基金历史口径，非未来保证）。'
             : '——两个窗口没有全方位赢家，历史最优 ≠ 未来最优。')
+})
+// —— 净值趋势 + 止盈点标记（五十三轮）：同一基金净值曲线上叠各策略的
+// 止盈日散点（三角），切策略/窗口联动、点对比表行同选；净值序列复用
+// /api/funds/{code}/navs（adjChainOfNavs 与引擎 cumprod(1+g) 同刻度，
+// 止盈点 nav 值直接可叠），每基金拉一次缓存复用 ——
+const tpChartWk = ref('w10')
+const tpChartKey = ref('fixed30')
+const tpChartEl = ref(null)
+const tpNavs = ref({ status: 'idle', dates: [], adj: [] })
+let _tpNavsCode = null
+let tpChartInstance = null
+async function loadTpNavs(code) {
+  if (_tpNavsCode === code && tpNavs.value.status === 'up') return
+  _tpNavsCode = code
+  tpNavs.value = { status: 'loading', dates: [], adj: [] }
+  try {
+    const r = await fetch(`/api/funds/${code}/navs?limit=5000&offset=0`)
+    const body = await apiJson(r)
+    if (body.status !== 'up') {
+      tpNavs.value = { status: 'down', dates: [], adj: [] }
+      return
+    }
+    const navs = body.navs || []
+    tpNavs.value = { status: 'up', dates: navs.map(n => n.date),
+                     adj: adjChainOfNavs(navs) }
+    renderTpCompareChart()
+  } catch (e) {
+    _tpNavsCode = null
+    tpNavs.value = { status: 'down', dates: [], adj: [] }
+  }
+}
+function renderTpCompareChart() {
+  if (tpChartInstance) { tpChartInstance.dispose(); tpChartInstance = null }
+  const b = tpCompare.value.body
+  if (!tpChartEl.value || !b || b.status !== 'up'
+      || tpNavs.value.status !== 'up') return
+  const w = b.windows[tpChartWk.value]
+  if (!w) return
+  const { dates, adj } = tpNavs.value
+  const lo = dates.findIndex(d => d >= w.start)
+  if (lo < 0) return
+  const wd = dates.slice(lo)
+  const wa = adj.slice(lo)
+  const row = w.rows[tpChartKey.value] || {}
+  const exits = row.exits || []
+  const exitByDate = {}
+  const points = []
+  for (const e of exits) {
+    exitByDate[e.date] = e
+    const i = wd.indexOf(e.date)   // 引擎止盈日必为该基金净值日，精确命中
+    if (i >= 0) points.push([e.date, e.nav])
+  }
+  tpChartInstance = echarts.init(tpChartEl.value)
+  tpChartInstance.setOption({
+    animation: false,
+    tooltip: {
+      trigger: 'axis',
+      formatter: ps => {
+        const arr = Array.isArray(ps) ? ps : [ps]
+        const line = arr.find(p => p.seriesName === '回测复权净值')
+        let html = `${arr[0].axisValue}<br/>复权净值 ${line && line.data != null ? Number(line.data).toFixed(4) : '—'}`
+        const e = exitByDate[arr[0].axisValue]
+        if (e) html += `<br/><span style="color:#da1e28">▲ 止盈</span> 持有 ${e.hold_days} 天 · 浮盈 ${(e.pr * 100).toFixed(1)}% · 落袋 ${Math.round(e.net).toLocaleString()} 元`
+        return html
+      },
+    },
+    legend: { data: ['回测复权净值', '止盈点'], top: 0 },
+    grid: { left: 64, right: 20, top: 30, bottom: 52 },
+    xAxis: { type: 'category', data: wd, boundary: false,
+             axisLabel: { fontSize: 10 } },
+    yAxis: { scale: true, splitLine: { lineStyle: { color: '#eee' } } },
+    dataZoom: [
+      { type: 'inside', start: 0, end: 100 },
+      { type: 'slider', top: '92%', height: 16, start: 0, end: 100 },
+    ],
+    series: [
+      { name: '回测复权净值', type: 'line', data: wa,
+        showSymbol: false, lineStyle: { width: 1.4, color: '#0f62fe' } },
+      { name: '止盈点', type: 'scatter', data: points, symbol: 'triangle',
+        symbolSize: 13, itemStyle: { color: '#da1e28' } },
+    ],
+  })
+  window.__tpCompareChart = tpChartInstance   // E2E 断言钩子
+}
+watch([tpChartWk, tpChartKey], () => renderTpCompareChart())
+const _onTpChartResize = () => tpChartInstance && tpChartInstance.resize()
+onMounted(() => window.addEventListener('resize', _onTpChartResize))
+onUnmounted(() => {
+  window.removeEventListener('resize', _onTpChartResize)
+  if (tpChartInstance) { tpChartInstance.dispose(); tpChartInstance = null }
 })
 async function onChangeDcaPlanTp(e) {
   const nextTp = parseFloat(e.target.value)
@@ -2113,6 +2204,31 @@ const dcaNavChart = ref({ status: 'idle', detail: '', navs: [], adj: [] })
 const dcaNavChartEl = ref(null)
 let dcaNavChartInstance = null
 
+// 回测复权净值（分红再投资口径）：与引擎 build_growth 同款——优先
+// pct_chg 链乘，缺失/离谱时用 (unit+分红)/前日 unit 兜底（首日 = 1+g0，
+// 与引擎 prep_window 的 cumprod(1+g) 同刻度，止盈点标记直接可叠）
+function adjChainOfNavs(navs) {
+  const units = navs.map(n => n.unit_nav)
+  const accums = navs.map(n => n.accum_nav)
+  const adj = []
+  let base = 1.0
+  for (let i = 0; i < navs.length; i++) {
+    let g = null
+    const pct = navs[i].pct_chg
+    if (Number.isFinite(pct) && pct > -50 && pct < 50) {
+      g = pct / 100.0
+    } else if (i > 0 && Number.isFinite(units[i]) && Number.isFinite(units[i - 1])
+               && units[i - 1] > 0) {
+      const div = Math.max((Number.isFinite(accums[i]) ? accums[i] : 0)
+        - (Number.isFinite(accums[i - 1]) ? accums[i - 1] : 0), 0)
+      g = (units[i] + div) / units[i - 1] - 1.0
+    }
+    base *= (g != null && Number.isFinite(g)) ? (1.0 + g) : 1.0
+    adj.push(Number(base.toFixed(6)))
+  }
+  return adj
+}
+
 async function openDcaNavChart() {
   dcaNavChartVisible.value = true
   const code = dcaPlanCode.value
@@ -2126,27 +2242,8 @@ async function openDcaNavChart() {
       return
     }
     const navs = body.navs || []
-    // 回测复权净值（分红再投资口径）：与引擎 build_growth 同款——优先
-    // pct_chg 链乘，缺失/离谱时用 (unit+分红)/前日 unit 兜底，首日归一 1.0
-    const units = navs.map(n => n.unit_nav)
-    const accums = navs.map(n => n.accum_nav)
-    const adj = []
-    let base = 1.0
-    for (let i = 0; i < navs.length; i++) {
-      let g = null
-      const pct = navs[i].pct_chg
-      if (Number.isFinite(pct) && pct > -50 && pct < 50) {
-        g = pct / 100.0
-      } else if (i > 0 && Number.isFinite(units[i]) && Number.isFinite(units[i - 1])
-                 && units[i - 1] > 0) {
-        const div = Math.max((Number.isFinite(accums[i]) ? accums[i] : 0)
-          - (Number.isFinite(accums[i - 1]) ? accums[i - 1] : 0), 0)
-        g = (units[i] + div) / units[i - 1] - 1.0
-      }
-      base *= (g != null && Number.isFinite(g)) ? (1.0 + g) : 1.0
-      adj.push(Number(base.toFixed(6)))
-    }
-    dcaNavChart.value = { status: 'up', detail: '', navs, adj }
+    dcaNavChart.value = { status: 'up', detail: '', navs,
+                          adj: adjChainOfNavs(navs) }
     await nextTick()
     renderDcaNavChart()
   } catch (e) {
@@ -5549,7 +5646,8 @@ watch(
                 <p class="note" style="margin: 0 0 10px">同一份定投买入行为、只换退出规则的对照实验：移动止盈 = 当轮浮盈峰值 ≥ 激活线后武装，从峰值回撤满回撤线当日全仓止盈开新一轮；不止盈 = 拿到期末。高亮「最优」= 该窗口一折口径 XIRR 最高（差 0.5pp 内视为打平）。历史回测为统计参考，不构成操作建议。</p>
                 <div v-for="wk in ['w10', 'full']" :key="wk" style="margin: 4px 0 14px">
                   <div class="dc-label" style="margin: 0 0 4px; font-weight: 600">{{ tpCompare.body.windows[wk].label }}（{{ tpCompare.body.windows[wk].start }} ~ {{ tpCompare.body.windows[wk].end }}）</div>
-                  <DataTable :value="tpTableRows(wk)" dataKey="key" stripedRows size="small">
+                  <DataTable :value="tpTableRows(wk)" dataKey="key" stripedRows size="small"
+                    @row-click="e => { tpChartKey = e.data.key; tpChartWk = wk }">
                     <Column field="label" header="策略">
                       <template #body="{ data }">
                         <span :style="tpIsBest(wk, data.key) ? 'font-weight:600;color:#0e8345' : ''">{{ data.label }}</span>
@@ -5581,6 +5679,35 @@ watch(
                     </Column>
                   </DataTable>
                 </div>
+
+                <!-- 净值趋势 + 止盈点标记（五十三轮）：复权净值线上叠当前
+                     选中策略的止盈日三角标记，切策略/窗口联动、点上表行同选 -->
+                <div style="margin: 2px 0 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+                  <span class="dc-label" style="font-weight: 600; margin: 0">净值趋势与止盈点</span>
+                  <span style="display: inline-flex">
+                    <button type="button" class="src-seg-btn" data-tp-chart-wk="w10"
+                      :class="tpChartWk === 'w10' ? 'active' : ''"
+                      @click="tpChartWk = 'w10'">近10年</button>
+                    <button type="button" class="src-seg-btn" data-tp-chart-wk="full"
+                      :class="tpChartWk === 'full' ? 'active' : ''"
+                      @click="tpChartWk = 'full'">全史</button>
+                  </span>
+                  <select class="plan-tp-select" v-model="tpChartKey"
+                    aria-label="止盈策略"
+                    :title="`在净值曲线上展示「${tpCompare.body.strategies.find(s => s.key === tpChartKey)?.label}」各轮止盈点`">
+                    <option v-for="s in tpCompare.body.strategies" :key="s.key"
+                      :value="s.key">{{ s.label }}</option>
+                  </select>
+                  <span class="dc-hint">三角 = 该策略止盈日（悬停看持有天数/浮盈/落袋）· 点对比表行也可切换</span>
+                </div>
+                <div ref="tpChartEl" class="dca-nav-chart" data-tp-chart
+                  style="width: 100%; height: 320px"></div>
+                <p class="note" style="margin: 4px 0 0">
+                  当前查看：{{ tpChartWk === 'w10' ? '近10年' : '全史' }} ·
+                  {{ tpCompare.body.strategies.find(s => s.key === tpChartKey)?.label }}
+                  · {{ (tpCompare.body.windows[tpChartWk].rows[tpChartKey]?.exits || []).length }} 个止盈点
+                  （不止盈策略无标记；净值曲线 = 回测复权口径，与止盈点同刻度可直读）
+                </p>
                 <p class="note" data-tp-note style="margin: 0">{{ tpCompareNote }}</p>
               </div>
               <div class="card" data-tp-compare-down style="padding: 14px 16px; margin: 12px 0"
