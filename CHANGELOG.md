@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### Fixed
+- **任意起点胜率页热力图整图全红（2026-12-07）**：ECharts 多维 value
+  `[x,y,胜率%,n,med_xirr]` 下 `visualMap` 未指定 `dimension` 时缺省映射
+  最后一维 `med_xirr`（值域 -0.1~0.18 全部低于刻度 min=0 → 所有格子钳到
+  红色端），与胜率数据无关；显式 `dimension: 2` 指向胜率%维修复，悬停
+  tooltip 一直正常（tooltip 自行按序解构）。
+
 ### Added
 ### Added
 - **止盈策略对比新增分批止盈家族（2026-12-07 五十五轮）**：阶梯式部分赎回

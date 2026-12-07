@@ -103,6 +103,7 @@ function renderCharts() {
   if (!cells.value.length) return
   const heat = ensureChart(heatChart, heatEl.value)
   if (heat) {
+    window.__startSweepHeat = heat          // E2E 钩子（同 __learnChart 惯例）
     heat.setOption({
       tooltip: {
         formatter: p => {
@@ -117,7 +118,10 @@ function renderCharts() {
           interval: Math.max(0, Math.floor(yms.value.length / 26)) } },
       yAxis: { type: 'category',
         data: horizons.value.map(h => H_LABEL[h] || `${h}年`) },
-      visualMap: { min: 0, max: 100, calculable: true, orient: 'horizontal',
+      // dimension:2 —— value 共 5 维，visualMap 缺省取最后一维（med_xirr，
+      // 值域 -0.1~0.18 全被钳到红色端 → 整图全红）；显式指向胜率%维
+      visualMap: { min: 0, max: 100, dimension: 2, calculable: true,
+        orient: 'horizontal',
         left: 'center', bottom: 2,
         inRange: { color: ['#fa4d56', '#ee9a51', '#42be65'] },
         text: ['胜率100%', '0%'], textStyle: { fontSize: 10 } },
