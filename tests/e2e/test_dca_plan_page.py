@@ -1049,5 +1049,127 @@ class TestDcaPlanPage:
         assert cfg and cfg[-1][1].get("base") == 1000, cfg
 
 
+# ===== 五十一轮：止盈策略对比卡（GET /api/funds/dca/tp-compare） =====
 
+_TRAIL_GRID = [(10, 5), (15, 5), (15, 10), (20, 5), (20, 10), (20, 15),
+               (25, 5), (25, 10), (25, 15), (30, 5), (30, 10), (30, 15)]
+
+
+def _tp_row(rounds, hold, realized, xirr_disc):
+    return {"rounds": rounds, "avg_hold_days": hold, "invested": 71000.0,
+            "realized": realized, "profit_rate": 0.2575,
+            "xirr_gross": xirr_disc + 0.002, "xirr_disc": xirr_disc,
+            "xirr_nom": xirr_disc - 0.002, "last_tp": "2026-04-29"}
+
+
+TP_COMPARE_BODY = {
+    "status": "up", "code": "000311",
+    "name": "景顺长城沪深300指数增强A", "fund_type": "指数型-股票",
+    "method": "pl_ladder_stop", "fee": "disc",
+    "window_end": "2026-12-04", "elapsed_ms": 812,
+    "strategies": (
+        [{"key": "fixed30", "label": "固定 30% 止盈", "kind": "fixed"}]
+        + [{"key": f"trail_{a}_{r}",
+            "label": f"移动(激活{a}%/回撤{r}pp)", "kind": "trailing"}
+           for a, r in _TRAIL_GRID]
+        + [{"key": "none", "label": "不止盈(拿到最后)", "kind": "none"}]),
+    "windows": {
+        "w10": {"label": "近10年", "start": "2016-12-04",
+                "end": "2026-12-04",
+                "best": ["fixed30"],
+                "rows": dict(
+                    [("fixed30", _tp_row(3, 1128.3, 19071.0, 0.1101)),
+                     ("none", _tp_row(0, None, 0.0, 0.0423))]
+                    + [(f"trail_{a}_{r}", _tp_row(4, 865.0, 15697.0,
+                                                  0.0655 + (a + r) / 2000))
+                       for a, r in _TRAIL_GRID])},
+        "full": {"label": "全史", "start": "2013-10-29", "end": "2026-12-04",
+                 "best": ["trail_25_15", "trail_30_15"],
+                 "rows": dict(
+                     [("fixed30", _tp_row(5, 895.0, 25814.0, 0.1609)),
+                      ("none", _tp_row(0, None, 0.0, 0.0863))]
+                     + [(f"trail_{a}_{r}",
+                         _tp_row(4, 1166.0, 37324.0,
+                                 0.2766 if r == 15 and a >= 25
+                                 else 0.14 + (a + r) / 2000))
+                        for a, r in _TRAIL_GRID])},
+    },
+}
+
+
+@pytest.fixture
+def mock_tp_compare(page):
+    """止盈策略对比接口桩：记录请求 URL，返回双窗口 14 策略payload。"""
+    calls = []
+
+    def handler(route):
+        calls.append(route.request.url)
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps(TP_COMPARE_BODY))
+
+    page.route("**/api/funds/dca/tp-compare*", handler)
+    return calls
+
+
+class TestDcaTpCompareCard:
+    def test_tp_compare_card_renders_tables_and_best(self, servers, page,
+                                                     mock_plan,
+                                                     mock_tp_compare):
+        """E2E-529 P0（五十一轮）：计划页「止盈策略对比」卡——双窗口表各
+        14 策略行、近10年最优高亮 1 行（固定 30%）、全史最优高亮 2 行
+        （移动 25/15 与 30/15 打平）、结论注记含双方标签、请求带 code。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        card = page.locator("[data-tp-compare]")
+        expect(card).to_be_visible(timeout=5_000)
+        expect(card).to_contain_text("止盈策略对比")
+        expect(card).to_contain_text("000311 景顺长城沪深300指数增强A")
+        expect(card).to_contain_text("盈亏阶梯即停")
+        # 双表 × 14 行；最优标记：近10年 1 行、全史 2 行（容差并列）
+        tables = card.locator("table")
+        expect(tables).to_have_count(2)
+        for i in range(2):
+            expect(tables.nth(i).locator("tbody tr")).to_have_count(14)
+        best_tags = card.locator("[data-tp-best]")
+        expect(best_tags).to_have_count(3)
+        w10_table = tables.nth(0)
+        expect(w10_table.locator("tbody tr", has_text="固定 30% 止盈")
+               ).to_contain_text("11.01%")
+        expect(w10_table.locator("tbody tr", has_text="固定 30% 止盈")
+               ).to_contain_text("最优")
+        full_table = tables.nth(1)
+        expect(full_table.locator("tbody tr",
+                                  has_text="移动(激活25%/回撤15pp)")
+               ).to_contain_text("最优")
+        # 结论注记：双窗口各自标签 + 「没有全方位赢家」
+        note = card.locator("[data-tp-note]")
+        expect(note).to_contain_text("固定 30% 止盈")
+        expect(note).to_contain_text("移动(激活25%/回撤15pp)")
+        expect(note).to_contain_text("没有全方位赢家")
+        # 请求带当前定投基金 code
+        assert mock_tp_compare and "code=000311" in mock_tp_compare[0]
+
+    def test_tp_compare_card_down_graceful(self, servers, page, mock_plan):
+        """E2E-529 P1（五十一轮）：对比接口 down → 卡片降级文案，不阻断
+        计划页其余区块、无 JS 报错。"""
+        _, frontend_port = servers
+
+        def down_handler(route):
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"status": "down",
+                                           "detail": "pg unreachable"}))
+
+        page.route("**/api/funds/dca/tp-compare*", down_handler)
+        _open_plan(page, frontend_port)
+        console_errors = []
+        page.on("console", lambda m: console_errors.append(m.text)
+                if m.type == "error" else None)
+        page.on("pageerror", lambda e: console_errors.append(str(e)))
+        down = page.locator("[data-tp-compare-down]")
+        expect(down).to_be_visible(timeout=5_000)
+        expect(down).to_contain_text("止盈策略对比暂不可用")
+        expect(down).to_contain_text("pg unreachable")
+        # 其余计划区块不受影响
+        expect(page.locator("[data-nav-info]")).to_be_visible()
+        assert console_errors == []
 

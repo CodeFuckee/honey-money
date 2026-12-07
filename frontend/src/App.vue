@@ -1635,11 +1635,60 @@ async function loadDcaPlan() {
       _hydratingDcaPlan = false
     }
     dcaPlan.value = { status: 'up', body }
+    loadTpCompare(dcaPlanCode.value)
   } catch (e) {
     _hydratingDcaPlan = false
     dcaPlan.value = { status: 'down', detail: apiErrMsg(e), body: null }
   }
 }
+// ===== 止盈策略对比（2026-12-07 五十一轮：固定30% vs 移动止盈12组合 vs
+// 不止盈，后端 /api/funds/dca/tp-compare 实时计算，随基金切换重查；
+// 同基金已 up 不重复拉取——基础金额/止盈点改动触发的计划重查不重算对比） =====
+const tpCompare = ref({ status: 'idle', body: null })
+let _tpCompareCode = null
+async function loadTpCompare(code) {
+  if (STATIC_MODE || !code) return
+  if (_tpCompareCode === code && tpCompare.value.status === 'up') return
+  _tpCompareCode = code
+  tpCompare.value = { status: 'loading', body: null }
+  try {
+    const r = await fetch(
+      `/api/funds/dca/tp-compare?code=${encodeURIComponent(code)}`)
+    const body = await apiJson(r)
+    tpCompare.value = body.status === 'up'
+      ? { status: 'up', body }
+      : { status: 'down', detail: body.detail || '数据不可用', body: null }
+  } catch (e) {
+    _tpCompareCode = null
+    tpCompare.value = { status: 'down', detail: apiErrMsg(e), body: null }
+  }
+}
+function tpTableRows(wk) {
+  const b = tpCompare.value.body
+  if (!b) return []
+  const rows = b.windows[wk].rows
+  return b.strategies.map(s => ({ ...s, ...(rows[s.key] || {}) }))
+}
+const tpIsBest = (wk, key) =>
+  !!tpCompare.value.body
+  && (tpCompare.value.body.windows[wk].best || []).includes(key)
+const tpBestLabels = wk => {
+  const b = tpCompare.value.body
+  if (!b) return ''
+  return (b.windows[wk].best || [])
+    .map(k => b.strategies.find(s => s.key === k)?.label || k)
+    .join(' 与 ')
+}
+const tpCompareNote = computed(() => {
+  const b = tpCompare.value.body
+  if (!b) return ''
+  const same = JSON.stringify(b.windows.w10.best)
+    === JSON.stringify(b.windows.full.best)
+  return `结论：近10年口径 ${tpBestLabels('w10')} 最优；全史口径 `
+    + `${tpBestLabels('full')} 最优`
+    + (same ? '——两个窗口一致指向该策略（单基金历史口径，非未来保证）。'
+            : '——两个窗口没有全方位赢家，历史最优 ≠ 未来最优。')
+})
 async function onChangeDcaPlanTp(e) {
   const nextTp = parseFloat(e.target.value)
   if (!DCA_TP_OPTIONS.includes(nextTp) || dcaPlanTpSaving.value) return
@@ -5489,6 +5538,54 @@ watch(
                   ——删除表示这一期实际没有买入，恢复表示该期已买入或撤销删除
                 </p>
                 <p class="note" v-else-if="!dcaPlanBuys.length" style="margin: 0">首期扣款后显示买入记录（净值披露有 T+1 滞后）。</p>
+              </div>
+
+              <!-- 止盈策略对比（五十一轮）：同一份定投买入行为只换退出规则
+                   的对照实验（固定30% / 移动止盈12组合 / 不止盈），后端实时
+                   计算，disc 一折口径与计划页一致，随基金切换重查 -->
+              <div class="card" data-tp-compare style="padding: 14px 16px 18px; margin: 12px 0"
+                v-if="tpCompare.body && tpCompare.body.status === 'up'">
+                <h3 class="h2" style="margin: 0 0 6px">止盈策略对比<span class="dc-hint" style="margin-left: 6px">{{ tpCompare.body.code }} {{ tpCompare.body.name }} · {{ dcaModeLabelOf(tpCompare.body.method) }} · 申购一折口径 · 净值截至 {{ tpCompare.body.window_end }} · 实时计算 {{ tpCompare.body.elapsed_ms }}ms</span></h3>
+                <p class="note" style="margin: 0 0 10px">同一份定投买入行为、只换退出规则的对照实验：移动止盈 = 当轮浮盈峰值 ≥ 激活线后武装，从峰值回撤满回撤线当日全仓止盈开新一轮；不止盈 = 拿到期末。高亮「最优」= 该窗口一折口径 XIRR 最高（差 0.5pp 内视为打平）。历史回测为统计参考，不构成操作建议。</p>
+                <div v-for="wk in ['w10', 'full']" :key="wk" style="margin: 4px 0 14px">
+                  <div class="dc-label" style="margin: 0 0 4px; font-weight: 600">{{ tpCompare.body.windows[wk].label }}（{{ tpCompare.body.windows[wk].start }} ~ {{ tpCompare.body.windows[wk].end }}）</div>
+                  <DataTable :value="tpTableRows(wk)" dataKey="key" stripedRows size="small">
+                    <Column field="label" header="策略">
+                      <template #body="{ data }">
+                        <span :style="tpIsBest(wk, data.key) ? 'font-weight:600;color:#0e8345' : ''">{{ data.label }}</span>
+                      </template>
+                    </Column>
+                    <Column header="XIRR" bodyClass="num-col">
+                      <template #body="{ data }">
+                        <span :class="data.xirr_disc != null && data.xirr_disc >= 0 ? 'chg-up' : 'chg-down'"
+                          :style="tpIsBest(wk, data.key) ? 'font-weight:600' : ''">{{ data.xirr_disc != null ? (data.xirr_disc * 100).toFixed(2) + '%' : '—' }}</span>
+                      </template>
+                    </Column>
+                    <Column header="轮次" bodyClass="num-col">
+                      <template #body="{ data }">{{ data.rounds }}</template>
+                    </Column>
+                    <Column header="均持有" bodyClass="num-col">
+                      <template #body="{ data }">{{ data.avg_hold_days != null ? Math.round(data.avg_hold_days) + ' 天' : '—' }}</template>
+                    </Column>
+                    <Column header="已落袋" bodyClass="num-col">
+                      <template #body="{ data }">{{ fmt(Math.round(data.realized || 0)) }} 元</template>
+                    </Column>
+                    <Column header="总收益率" bodyClass="num-col">
+                      <template #body="{ data }">{{ data.profit_rate != null ? pct1(data.profit_rate) : '—' }}</template>
+                    </Column>
+                    <Column header="" style="width: 64px" bodyClass="num-col">
+                      <template #body="{ data }">
+                        <span v-if="tpIsBest(wk, data.key)" data-tp-best class="manual-tag"
+                          style="background:#0e8345;color:#fff">最优</span>
+                      </template>
+                    </Column>
+                  </DataTable>
+                </div>
+                <p class="note" data-tp-note style="margin: 0">{{ tpCompareNote }}</p>
+              </div>
+              <div class="card" data-tp-compare-down style="padding: 14px 16px; margin: 12px 0"
+                v-else-if="tpCompare.status === 'down'">
+                <p class="note" style="margin: 0">止盈策略对比暂不可用：{{ tpCompare.detail }} · 稍后重试即可恢复（不阻断计划页其余功能）</p>
               </div>
 
               <!-- 手动添加定投记录弹窗（三十九轮） -->

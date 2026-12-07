@@ -25,7 +25,7 @@ import pandas as pd
 import psycopg
 from fastapi import HTTPException
 
-from . import config, dca_store, settings_store
+from . import config, dca_store, settings_store, tp_compare
 from .dca_api import _parse_method, _parse_tp, _safe
 from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
                            TP_THRESHOLDS,
@@ -614,6 +614,24 @@ def register_dca_plan_route(app):
             base=base_val,
             buy_day=day_val,
             start=start_s or None)
+
+    @app.get("/api/funds/dca/tp-compare")
+    def funds_tp_compare(code: str = "", method: str = ""):
+        """止盈策略对比（2026-12-07 五十一轮）：单基金同一定投方式下
+        固定 30% vs 移动止盈/回撤止盈 12 参数组合 vs 不止盈，双窗口 ×
+        三费率实时计算（tp_compare.fetch_tp_compare，降级契约同族）。
+        code 缺省回落激活定投基金 → 默认 000311。"""
+        try:
+            code_s = (code or "").strip()
+            method_s = (method or "").strip().lower()
+            with psycopg.connect(config.DATABASE_URL,
+                                 connect_timeout=3) as conn:
+                eff_code = (code_s or _load_active_code(conn)
+                            or _DEFAULT_PLAN_CODE)
+            return tp_compare.fetch_tp_compare(
+                config.DATABASE_URL, eff_code, method=method_s or None)
+        except Exception:
+            return {"status": "down", "detail": "pg unreachable"}
 
     @app.post("/api/funds/dca/backtest-fund")
     def post_fund_backtest(body: dict):
