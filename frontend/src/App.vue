@@ -5675,7 +5675,7 @@ watch(
               <div class="card" data-tp-compare style="padding: 14px 16px 18px; margin: 12px 0"
                 v-if="tpCompare.body && tpCompare.body.status === 'up'">
                 <h3 class="h2" style="margin: 0 0 6px">止盈策略对比<span class="dc-hint" style="margin-left: 6px">{{ tpCompare.body.code }} {{ tpCompare.body.name }} · {{ dcaModeLabelOf(tpCompare.body.method) }} · 申购一折口径 · 净值截至 {{ tpCompare.body.window_end }} · 实时计算 {{ tpCompare.body.elapsed_ms }}ms</span></h3>
-                <p class="note" style="margin: 0 0 10px">同一份定投买入行为、只换退出规则的对照实验：移动止盈 = 当轮浮盈峰值 ≥ 激活线后武装，从峰值回撤满回撤线当日全仓止盈开新一轮；不止盈 = 拿到期末。高亮「最优」= 该窗口一折口径 XIRR 最高（差 0.5pp 内视为打平）。历史回测为统计参考，不构成操作建议。</p>
+                <p class="note" style="margin: 0 0 10px">同一份定投买入行为、只换退出规则的对照实验：移动止盈 = 当轮浮盈峰值 ≥ 激活线后武装，从峰值回撤满回撤线当日全仓止盈开新一轮；分批止盈 = 浮盈达档位按比例赎回、末档清仓；估值分位（仅沪深300 指数基金显示，数据源中证官网整体法 PE·无前视）= 跟踪指数 PE 分位 ≥ 阈值当日全仓清仓并停投、跌回阈值恢复定投（「买入不看估值」行为磨损对照）；不止盈 = 拿到期末。高亮「最优」= 该窗口一折口径 XIRR 最高（差 0.5pp 内视为打平）。历史回测为统计参考，不构成操作建议。</p>
                 <div v-for="wk in ['w10', 'full']" :key="wk" style="margin: 4px 0 14px">
                   <div class="dc-label" style="margin: 0 0 4px; font-weight: 600">{{ tpCompare.body.windows[wk].label }}（{{ tpCompare.body.windows[wk].start }} ~ {{ tpCompare.body.windows[wk].end }}）</div>
                   <DataTable :value="tpTableRows(wk)" dataKey="key" stripedRows size="small"

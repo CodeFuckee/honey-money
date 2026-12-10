@@ -17,6 +17,7 @@ from . import boll_ladder
 from . import dca_distributed
 from . import dca_store
 from . import index_store
+from . import index_valuation
 from . import settings_store
 from .crawler.fund_store import FundStore
 from .crawler.store import Store
@@ -49,6 +50,7 @@ def run_schema_inits(connect, task_store=None, dsn: str | None = None,
         ("基金波动表", dca_store.ensure_risk_schema),
         ("熊市断缴表", dca_store.ensure_bear_pause_schema),
         ("指数表", index_store.ensure_schema),
+        ("指数估值表", index_valuation.ensure_schema),
         ("设置表", settings_store.ensure_settings_schema),
     )
     failures = []

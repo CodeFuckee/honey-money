@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg
 
+from .crawler.csindex import CsindexClient
 from .crawler.eastmoney import EastmoneyClient
 from .crawler.fund_store import FundStore
 from .crawler.proxies import ProxyBroker
@@ -619,7 +620,7 @@ async def _run_backtest_method_job(dsn: str, task: dict, progress,
 async def _run_index_job(dsn: str, proxy_pool_url: str, task: dict, *,
                          progress, stop_event: asyncio.Event,
                          client=None, store=None, connect=None,
-                         sina=None) -> dict:
+                         sina=None, csindex=None) -> dict:
     """指数日更：东财 K 线接口拉指数日线 → index_daily 幂等 upsert。
 
     指数接口免 Cookie（公开 ut 即可，与个股清单接口不同子系统）、
@@ -634,8 +635,15 @@ async def _run_index_job(dsn: str, proxy_pool_url: str, task: dict, *,
     增量；双源皆败才记 failures。client/store/connect/sina 注入参数供离线
     测试（sina 缺省懒建——东财正常时零开销）；失败任务内消化（failures
     记录），run 正常收尾不抛出，次日计划照常。
+
+    估值段（2026-12-08 五十六轮）：中证官网 perf 接口拉注册指数市盈率 →
+    index_valuation 幂等 upsert（止盈策略对比卡估值分位行数据源）；免
+    Cookie 家宽直连（CsindexClient，独立站无封禁史）；增量 beg=最近日期
+    -10 自然日、空表全史（PE 序列 2011-06-28 起）。csindex 注入供离线
+    测试（缺省懒建）；失败同样任务内消化，不影响指数日线段。
     """
     from . import index_store
+    from . import index_valuation
 
     store = store or Store()
     connect = connect or psycopg.connect
@@ -701,14 +709,39 @@ async def _run_index_job(dsn: str, proxy_pool_url: str, task: dict, *,
                         f"{symbol} 东财 {type(exc).__name__}: {str(exc)[:100]}"
                         f" + 新浪兜底 {type(exc2).__name__}: {str(exc2)[:120]}")
             progress(done, total)
-        finish(conn, bars_n=bars_n, failures=failures)
+        # —— 估值段（五十六轮）：中证官网市盈率 → index_valuation ——
+        pe_n = 0
+        for index_code in index_valuation.INDEX_VALUATION_CODES:
+            beg = "20050104"
+            try:
+                last = index_valuation.last_date(conn, index_code)
+                beg = ((last - dt.timedelta(days=10)).strftime("%Y%m%d")
+                       if last else beg)
+                if csindex is None:
+                    csindex = CsindexClient(
+                        rate=RateLimiter(initial_qps=0.5, min_qps=0.1,
+                                         max_qps=1.0, jitter=0.3),
+                        http=httpx_async_client(timeout=30.0))
+                rows = await csindex.fetch_index_perf(
+                    index_code, beg=beg,
+                    end=dt.date.today().strftime("%Y%m%d"))
+                pe_n += index_valuation.upsert_pe(conn, index_code, rows)
+                conn.commit()
+            except Exception as exc:            # noqa: BLE001 任务内消化
+                conn.rollback()
+                failures.append(f"估值 {index_code} csindex "
+                                f"{type(exc).__name__}: {str(exc)[:120]}")
+        finish(conn, bars_n=bars_n + pe_n, failures=failures)
         conn.commit()
     await client.aclose()
     if sina_client is not None and hasattr(sina_client, "aclose"):
         await sina_client.aclose()
+    if csindex is not None and hasattr(csindex, "aclose"):
+        await csindex.aclose()
     summary.update(ok=0 if failures else 1, failed=len(failures),
-                   bars=bars_n, failures=failures, aborted=bool(failures))
+                   bars=bars_n + pe_n, failures=failures, aborted=bool(failures))
     print(f"[index] 指数日更：{'/'.join(spec_all)} +{bars_n} 根"
+          + (f"，估值 +{pe_n} 条" if pe_n else "")
           + (f" / 失败 {failures[0]}" if failures else ""))
     return summary
 

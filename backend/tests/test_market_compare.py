@@ -260,8 +260,26 @@ def _krow(date_str: str, close: float):
     return (date_str, 0.0, close, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, None)
 
 
-def _run_job(fake_client, fake_store, last_date_row=(None,), sina=None):
-    """公共驱动：client/store/connect/sina 全注入，asyncio 跑完返回 (summary, conn)。"""
+class _FakeCsindex:
+    """假中证估值客户端：防估值段懒建真客户端触网（注入约定同 sina）。"""
+
+    def __init__(self, rows=None, exc=None):
+        self.rows, self.exc, self.calls = (rows or []), exc, []
+
+    async def fetch_index_perf(self, index_code, beg="20050104", end="20991231"):
+        self.calls.append({"index_code": index_code, "beg": beg, "end": end})
+        if self.exc:
+            raise self.exc
+        return list(self.rows)
+
+    async def aclose(self):
+        pass
+
+
+def _run_job(fake_client, fake_store, last_date_row=(None,), sina=None,
+             csindex=None):
+    """公共驱动：client/store/connect/sina/csindex 全注入，asyncio 跑完
+    返回 (summary, conn)。csindex 缺省给假客户端（空行，不触网）。"""
     conn = _JobConn(last_date_row=last_date_row)
     task = {"id": 9, "source": "index", "mode": "daily", "name": "指数日更",
             "schedule_time": "17:30", "enabled": True, "_trigger": "manual"}
@@ -269,7 +287,8 @@ def _run_job(fake_client, fake_store, last_date_row=(None,), sina=None):
     summary = asyncio.run(_run_index_job(
         DEAD_DSN, DEAD_POOL, task, progress=lambda done, total: None,
         stop_event=stop_event, client=fake_client, store=fake_store,
-        connect=lambda d: conn, sina=sina))
+        connect=lambda d: conn, sina=sina,
+        csindex=csindex or _FakeCsindex()))
     return summary, conn
 
 
@@ -303,6 +322,34 @@ class TestIndexJob:
         assert summary["aborted"] is True
         assert summary["failures"] and "rc=403" in summary["failures"][0]
         assert "新浪兜底" in summary["failures"][0]
+
+    def test_valuation_segment_upserts_pe(self):
+        """估值段（五十六轮）：csindex 拉注册指数 PE → index_valuation
+        upsert，条数计入 bars；增量 beg=最近日期-10 自然日（空表全史起点）。"""
+        val = _FakeCsindex(rows=[("20261120", 13.11)])
+        client = _FakeClient(rows=[])
+        summary, conn = _run_job(client, _FakeStore(),
+                                 last_date_row=(dt.date(2026, 11, 20),),
+                                 csindex=val)
+        assert summary["aborted"] is False
+        assert summary["bars"] == 1               # 仅估值 1 条（日线空表）
+        assert val.calls[0]["index_code"] == "000300"
+        assert val.calls[0]["beg"] == "20261110"  # last_date-10 自然日
+        assert any(q.lstrip().startswith("INSERT INTO index_valuation")
+                   for q, _ in conn.executed)
+
+    def test_valuation_failure_recorded_not_fatal(self):
+        """估值段失败：failures 记录「估值 000300 csindex …」、aborted=True，
+        但不影响日线段已入库（任务内消化，run 正常收尾）。"""
+        val = _FakeCsindex(exc=RuntimeError("csindex 500"))
+        client = _FakeClient(rows=[_krow("2026-11-20", 3810.0)])
+        summary, conn = _run_job(client, _FakeStore(), csindex=val)
+        assert summary["aborted"] is True
+        assert len(summary["failures"]) == 1
+        assert "估值 000300" in summary["failures"][0]
+        assert "csindex 500" in summary["failures"][0]
+        assert any(q.lstrip().startswith("INSERT INTO index_daily")
+                   for q, _ in conn.executed)     # 日线段照常入库
 
     def test_stop_event_before_fetch(self):
         """stop_event 已置位：不发起请求，aborted=True 正常收尾。"""

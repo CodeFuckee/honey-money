@@ -23,8 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.dca_backtest import FeeSchedule, simulate_multi  # noqa: E402
 from app.tp_compare import (GRID_ACT, GRID_RET, STAGED_DEFS,  # noqa: E402
-                            compute_tp_compare, simulate_staged,
-                            simulate_tp_variant)
+                            _pe_percentiles, compute_tp_compare,
+                            simulate_staged, simulate_tp_variant,
+                            simulate_val_tp, valuation_index_for)
 
 DEAD_DSN = "postgresql://nobody:x@127.0.0.1:59999/none"
 NOM_FEE = FeeSchedule(sub_rate=0.015,
@@ -281,6 +282,157 @@ class TestStagedTp:
             if e["kind"] == "partial":
                 assert e["fraction"] in (0.5,)
                 assert e["nav"] > 0
+
+
+# ===== 估值分位止盈（五十六轮）=====
+
+def _pe_series(pe_vals, start="2023-06-01"):
+    dates = pd.date_range(start, periods=len(pe_vals), freq="D")
+    return pd.Series(np.asarray(pe_vals, dtype=float), index=dates)
+
+
+class TestValuationTp:
+    """估值分位止盈（五十六轮）：锚定 / 分位无前视 / 门控 / 触发语义。"""
+
+    def test_anchor_pr_mode_is_fixed_tp(self):
+        """pr_mode（锚定模式，触发=市值≥投入×(1+阈值)）≡
+        simulate_tp_variant(fixed_tp) 逐字段全等——证明估值行买入/清算
+        路径与既有策略同源（4 种定投方式全覆盖）。"""
+        g = _anchor_growth()
+        dates, adj = _series(g)
+        for method in ("pl_ladder_stop", "amount", "dd_ladder", "share"):
+            mine = simulate_val_tp(dates, adj, None, pct=None, tp_pct=0.30,
+                                   pr_mode=True, method=method)
+            ref = simulate_tp_variant(dates, adj, None, method=method,
+                                      fixed_tp=0.30)
+            assert mine == ref, f"锚定失配：{method}"
+            assert ref["rounds"] >= 2   # 锚定非平凡
+
+    def test_pr_mode_gate_exclusive_and_pct_required(self):
+        dates, adj = _series(np.zeros(40))
+        with pytest.raises(ValueError):
+            simulate_val_tp(dates, adj, None, tp_pct=0.80, pr_mode=True,
+                            gate=True)
+        with pytest.raises(ValueError):
+            simulate_val_tp(dates, adj, None)   # 无 pct 且非 pr_mode
+
+    def test_percentile_no_lookahead(self):
+        """分位无前视：只用截至当日的 PE——观察窗之后追加的 PE 断崖不
+        改变窗内任何一天的分位（近5年与全史双窗口）。"""
+        base = _pe_series(np.full(300, 12.0))   # ~2023-06-01 ~ 2024-03-26
+        cliff = _pe_series(np.full(30, 20.0), start="2024-03-27")
+        dates = pd.DatetimeIndex(pd.date_range("2024-01-01", "2024-03-26"))
+        p5a, palla = _pe_percentiles(dates, base)
+        p5b, pallb = _pe_percentiles(dates, pd.concat([base, cliff]))
+        assert np.array_equal(p5a, p5b)
+        assert np.array_equal(palla, pallb)
+        assert palla[-1] == 1.0   # 平坦序列：当日 PE 即全史最高
+
+    def test_percentile_cold_start_and_semantics(self):
+        """PE 覆盖不足 5 年：窗口起点截到 PE 首日（冷启动）；PE 首条之前
+        nan；升序列分位恒 1.0（含当日、≤ 当日 PE 占比口径）。"""
+        pe = _pe_series(np.linspace(10.0, 14.0, 100), start="2024-04-01")
+        dates = pd.DatetimeIndex(pd.date_range("2024-01-01", periods=200))
+        p5, pall = _pe_percentiles(dates, pe)
+        assert np.isnan(p5[:91]).all() and np.isnan(pall[:91]).all()
+        assert np.isfinite(p5[91]) and pall[91] == 1.0
+        assert p5[-1] == 1.0 and pall[-1] == 1.0   # 递增序列恒满分位
+
+    def test_gate_stops_buys_when_overvalued(self):
+        """估值闭环：分位 ≥ 阈值期间不买入（高估停投）、首日清仓，跌回
+        阈值以下恢复；朴素对照（gate=False）高估月照买照清。"""
+        pct = np.zeros(90)
+        pct[0:30] = 0.5    # 1 月低估：正常买
+        pct[30:60] = 0.9   # 1-31 ~ 2-29 高估段：清仓 + 停投
+        pct[60:90] = 0.5   # 3-01 起回落：恢复买入
+        dates, adj = _series(np.full(90, 0.0))   # 净值横盘，隔离收益侧
+        res = simulate_val_tp(dates, adj, None, pct=pct, tp_pct=0.80,
+                              gate=True)
+        assert res["rounds"] == 1
+        assert res["round_events"][0][0] == str(dates[30].date())
+        buy_dates = [d for d, a in res["flows"] if a < 0]
+        assert not any(pd.Timestamp("2024-01-31") <= d <=
+                       pd.Timestamp("2024-02-29") for d in buy_dates)
+        assert any(d >= pd.Timestamp("2024-03-01") for d in buy_dates)
+        # 朴素对照：高估月照买（现金流多一笔）且当日即清
+        res_open = simulate_val_tp(dates, adj, None, pct=pct, tp_pct=0.80,
+                                   gate=False)
+        open_buy_dates = [d for d, a in res_open["flows"] if a < 0]
+        assert any(d == pd.Timestamp("2024-02-01") for d in open_buy_dates)
+        assert res_open["invested"] > res["invested"]
+
+    def test_trigger_on_percentile_not_profit(self):
+        """触发只看分位不看浮盈：净值横盘分位过线照样清仓；净值大涨分位
+        不过线永不清仓。"""
+        dates, adj = _series(np.full(90, 0.0))
+        res = simulate_val_tp(dates, adj, None, pct=np.full(90, 0.9),
+                              tp_pct=0.80)
+        assert res["rounds"] >= 1
+        g = np.zeros(90)
+        g[10:] = 0.02   # 大涨
+        dates2, adj2 = _series(g)
+        res2 = simulate_val_tp(dates2, adj2, None, pct=np.full(90, 0.1),
+                               tp_pct=0.80)
+        assert res2["rounds"] == 0
+
+    def test_nan_percentile_never_triggers_or_gates(self):
+        """PE 未覆盖期（nan）：不触发、不门控（照常月投）——估值数据
+        缺口静默降级为「无估值信号」。定投方式显式 amount（默认
+        pl_ladder_stop 浮盈≥0 停投，会自行跳过后续月投）。"""
+        dates, adj = _series(np.zeros(60))   # 2024-01/02 两个月
+        res = simulate_val_tp(dates, adj, None, pct=np.full(60, np.nan),
+                              tp_pct=0.80, gate=True, method="amount")
+        assert res["rounds"] == 0
+        assert res["invested"] == pytest.approx(2000.0)
+
+
+class TestValCompute:
+    """compute 层估值行：23 策略结构 / 降级缩回 18 / exits 投影。"""
+
+    def _tp_keys(self) -> set:
+        return {"fixed30", "none"} | {
+            f"trail_{int(a * 100)}_{int(r * 100)}"
+            for a in GRID_ACT for r in GRID_RET if r < a} | {
+            d[0] for d in STAGED_DEFS}
+
+    def test_val_rows_present_with_pe(self):
+        """名称含沪深300 + 有 PE → 23 策略（5 估值行，键齐、字段齐），
+        估值行 exits 全为 clear（全清策略）。"""
+        nav = _nav_frame(_anchor_growth())
+        pe = _pe_series(np.linspace(10, 16, 700))
+        out = compute_tp_compare(nav, {"name": "景顺长城沪深300指数增强A",
+                                       "fund_type": "指数型-股票"}, pe=pe)
+        assert out["status"] == "up"
+        assert out["valuation_index"] == "000300"
+        assert out["valuation_ready"] is True
+        keys = self._tp_keys() | {"val_5y_70", "val_5y_80", "val_5y_90",
+                                  "val_all_80", "val_5y_80_open"}
+        assert {s["key"] for s in out["strategies"]} == keys
+        assert len(out["strategies"]) == 23
+        assert {s["kind"] for s in out["strategies"]} == {
+            "fixed", "trailing", "staged", "valuation", "none"}
+        for w in out["windows"].values():
+            assert set(w["rows"]) == keys
+            assert w["best"] and set(w["best"]) <= keys
+        row = out["windows"]["full"]["rows"]["val_5y_80"]
+        assert len(row["exits"]) == row["rounds"]
+        assert all(e["kind"] == "clear" for e in row["exits"])
+
+    def test_degrade_without_pe_or_unmapped_name(self):
+        """无 PE（估值表未就绪）或基金名称未映射 → 估值行整体不出现，
+        其余 18 行不受影响；名称映射在 compute 层独立于 PE 是否提供。"""
+        nav = _nav_frame(_anchor_growth())
+        pe = _pe_series(np.linspace(10, 16, 700))
+        out = compute_tp_compare(nav, {"name": "景顺长城沪深300指数增强A",
+                                       "fund_type": "指数型-股票"})
+        assert len(out["strategies"]) == 18
+        assert out["valuation_ready"] is False
+        assert valuation_index_for("景顺长城沪深300指数增强A") == "000300"
+        assert valuation_index_for("易方达蓝筹精选混合") is None
+        out2 = compute_tp_compare(nav, {"name": "易方达蓝筹精选混合",
+                                        "fund_type": "混合型"}, pe=pe)
+        assert len(out2["strategies"]) == 18
+        assert out2["valuation_index"] is None
 
 
 # ===== compute_tp_compare =====

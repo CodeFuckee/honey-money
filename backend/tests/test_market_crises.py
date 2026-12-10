@@ -407,7 +407,7 @@ class _FakeSinaIndex:
         pass
 
 
-def _run_job(fake_client, fake_store, conn, sina=None):
+def _run_job(fake_client, fake_store, conn, sina=None, csindex=None):
     task = {"id": 9, "source": "index", "mode": "daily", "name": "指数日更",
             "schedule_time": "17:30", "enabled": True, "_trigger": "manual"}
     stop_event = type("E", (), {"is_set": lambda self: False})()
@@ -419,8 +419,25 @@ def _run_job(fake_client, fake_store, conn, sina=None):
     summary = asyncio.run(_run_index_job(
         DEAD_DSN, DEAD_POOL, task, progress=progress,
         stop_event=stop_event, client=fake_client, store=fake_store,
-        connect=lambda d: conn, sina=sina))
+        connect=lambda d: conn, sina=sina,
+        csindex=csindex or _FakeCsindex()))
     return summary, progress_log
+
+
+class _FakeCsindex:
+    """假中证估值客户端：防估值段懒建真客户端触网（注入约定同 sina）。"""
+
+    def __init__(self, rows=None, exc=None):
+        self.rows, self.exc, self.calls = (rows or []), exc, []
+
+    async def fetch_index_perf(self, index_code, beg="20050104", end="20991231"):
+        self.calls.append({"index_code": index_code, "beg": beg})
+        if self.exc:
+            raise self.exc
+        return list(self.rows)
+
+    async def aclose(self):
+        pass
 
 
 class TestIndexJobDual:
