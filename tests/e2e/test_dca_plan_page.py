@@ -786,6 +786,9 @@ class TestDcaPlanPage:
             "code": "110030", "method": "pl_ladder", "tp": 0.25,
             "base": 2000, "buy_day": 15, "start": "2026-11-15",
             "set_active": True,
+            # 五十七轮：弹窗期望月投未手改 → 钉保存时刻派生预览（新基础
+            # 2000×轮均倍数 1.5 = 3000），后续不随倍数漂移
+            "target": 3000,
         }]
 
         # 无参数整页刷新 /data/dca-plan，仍自动恢复 110030 及全部保存参数
@@ -998,6 +1001,40 @@ class TestDcaPlanPage:
         cfg = [c for c in mock_plan
                if isinstance(c, tuple) and c[0] == "config"]
         assert cfg and cfg[-1][1].get("base") == 1000, cfg
+
+    def test_target_pin_display_overrides_derived(self, servers, page,
+                                                  mock_plan):
+        """E2E-532（五十七轮）：saved_prefs.target（期望月投钉住值）显示
+        优先于 基础×倍数 派生——桩 target=2894（派生值 round(1000×1.391)
+        =1391）→ 页头期望月投显示 2894、基础金额不受影响；纯显示不触发
+        /config 落库。"""
+        import json as _json
+        _, frontend_port = servers
+        seen = {"config": 0}
+
+        def pinned_handler(route):
+            b = _plan_body()
+            b["saved_prefs"] = {"tp": 0.2, "method": "dd_ladder",
+                                "base": 1000.0, "buy_day": 10,
+                                "start": "2026-12-02", "target": 2894.0}
+            route.fulfill(status=200, content_type="application/json",
+                          body=_json.dumps(b))
+
+        def config_handler(route):
+            seen["config"] += 1
+            route.fulfill(status=200, content_type="application/json",
+                          body=_json.dumps({"status": "up",
+                                            "code": "000311"}))
+
+        page.route("**/api/funds/dca/plan/config", config_handler)
+        page.route("**/api/funds/dca/plan*", pinned_handler)
+        _open_plan(page, frontend_port)
+        target = page.get_by_role("spinbutton", name="期望月投")
+        expect(target).to_have_value("2894", timeout=5_000)
+        box = page.get_by_role("spinbutton", name="每期基础金额")
+        expect(box).to_have_value("1000")
+        page.wait_for_timeout(700)
+        assert seen["config"] == 0, "钉住显示不应触发落库"
 
     def test_config_dialog_target_field_derives_base(self, servers, page,
                                                      mock_plan_full):

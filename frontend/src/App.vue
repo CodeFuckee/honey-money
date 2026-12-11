@@ -1591,20 +1591,31 @@ let _hydratingDcaPlan = false
 // 基础金额改动防抖 400ms 重查（与定投页年限/规模输入同款交互；清空不触发，
 // InputNumber 合法值 100~100万由 :min/:max 与后端钳制双保险）
 let _dcaPlanBaseTimer = null
-watch(dcaPlanBase, (v) => {
-  if (_hydratingDcaPlan || v == null) return
-  dcaPlanOverrides.value.base = true
-  scheduleSync()
+// 五十七轮：基础金额（+挂起的期望月投钉住值）防抖落库——页头 setter 的
+// 「反推=当前基础」路径也走这里（只挂 pending 重置防抖），保证键入中间值
+// 不产生额外落库请求、最终一包写入
+function _armBaseSync(v) {
   clearTimeout(_dcaPlanBaseTimer)
   _dcaPlanBaseTimer = setTimeout(() => {
     if (v >= 100 && v <= 1000000) {
+      const payload = { code: dcaPlanCode.value, base: v }
+      if (dcaPlanTargetPending.value != null) {
+        payload.target = dcaPlanTargetPending.value
+        dcaPlanTargetPending.value = null
+      }
       fetch('/api/funds/dca/plan/config', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: dcaPlanCode.value, base: v }),
+        body: JSON.stringify(payload),
       }).catch(() => {})
     }
     loadDcaPlan()
   }, 400)
+}
+watch(dcaPlanBase, (v) => {
+  if (_hydratingDcaPlan || v == null) return
+  dcaPlanOverrides.value.base = true
+  scheduleSync()
+  _armBaseSync(v)
 })
 async function loadDcaPlan() {
   if (STATIC_MODE) return
@@ -1854,6 +1865,7 @@ function openDcaPlanConfig() {
   dcaCfgErr.value = ''
   // 预填当前基础金额对应的期望月投（= 基础×倍数），与页头显示一致
   dcaCfgTarget.value = dcaCfgTargetPreview.value
+  dcaCfgTargetPreset.value = dcaCfgTarget.value   // 五十七轮：脏检查基准
   dcaCfgVisible.value = true
 }
 // 期望月投（四十五轮追改）：设置弹窗内联动基础金额——填写后按止盈轮均
@@ -1862,6 +1874,9 @@ function openDcaPlanConfig() {
 // 注意：dcaPlanRoundStats 声明在本文件下方（1856 行），computed 惰性求值
 // 无初始化顺序问题
 const dcaCfgTarget = ref(null)
+// 五十七轮：打开弹窗时的预填快照——保存时用于脏检查（用户没手改过期望
+// 月投就钉「当前基础金额×倍数」的派生预览，手改过则钉用户输入值）
+const dcaCfgTargetPreset = ref(null)
 const dcaCfgTargetPreview = computed(() => {
   const b = Number(dcaCfgBase.value)
   if (!Number.isFinite(b) || b <= 0) return null
@@ -1942,12 +1957,22 @@ async function saveDcaPlanConfig() {
   }
   dcaCfgErr.value = ''
   dcaCfgSaving.value = true
+  // 五十七轮：弹窗期望月投一并落库钉住——脏检查：用户手改过钉用户值，
+  // 没改过钉「保存时刻派生预览」（新基础×倍数），后续不随倍数漂移；
+  // 无效值不带 → 后端 COALESCE 保留原钉住值
+  const preset = Number(dcaCfgTargetPreset.value)
+  const typed = Number(dcaCfgTarget.value)
+  const pin = (Number.isFinite(preset) && Number.isFinite(typed)
+               && typed === preset)
+    ? dcaCfgTargetPreview.value : typed
+  const targetPatch = (Number.isFinite(pin) && pin >= 100
+                       && pin <= 1000000) ? { target: pin } : {}
   try {
     const r = await fetch('/api/funds/dca/plan/config', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         code, method: dcaCfgMethod.value, tp: Number(dcaCfgTp.value),
-        base, buy_day: day, start, set_active: true,
+        base, buy_day: day, start, set_active: true, ...targetPatch,
       }),
     })
     const body = await apiJson(r)
@@ -1957,7 +1982,8 @@ async function saveDcaPlanConfig() {
                                base: false, day: false, start: false }
     scheduleSync()
     await loadDcaPlan()
-    // 页头期望月投切回推算显示（= 新基础金额×倍数），清除页头会话级显式输入
+    // 页头期望月投切回钉住显示（五十七轮：有钉住值显示钉住值，无则派生），
+    // 清除页头会话级显式输入
     dcaPlanTargetUser.value = null
     dcaPlanBtOk.value = true
     const label = dcaCfgFundName.value ? `${code} ${dcaCfgFundName.value}` : code
@@ -2158,11 +2184,19 @@ async function delDcaManualBuy(item) {
 // 无限横跳、页面持续闪烁（2026-12-06 用户实测 3000/7576 横跳即此机制）。
 // 计划体非 up（loading/down）时倍数为退化值，同样不反推
 const dcaPlanTargetUser = ref(null)
+// 五十七轮：页头输入期望月投时挂起的钉住值——随基础金额防抖 POST 同包落库
+// （避免双请求竞态）；基础金额未变（watch 不触发）时 setter 直发
+const dcaPlanTargetPending = ref(null)
 const dcaPlanTarget = computed({
   get() {
     if (dcaPlanTargetUser.value != null && dcaPlanTargetUser.value !== "") {
       return dcaPlanTargetUser.value
     }
+    // 五十七轮：持久化钉住值优先于派生——倍数会随止盈轮次完成（来源切
+    // 本计划轮均）/回测参考刷新而漂移，钉住后期望月投显示不再变化（用户
+    // 2026-12-11 定案：期望金额固定为历史推算值，后续不要变）
+    const pin = Number(dcaPlan.value.body?.saved_prefs?.target)
+    if (Number.isFinite(pin) && pin > 0) return pin
     const b = Number(dcaPlanBase.value)
     const { mult } = dcaTargetMult.value
     if (!Number.isFinite(b) || b <= 0 || !mult || mult <= 0) return null
@@ -2176,7 +2210,15 @@ const dcaPlanTarget = computed({
     if (dcaPlan.value.body?.status !== 'up' || !Number.isFinite(t) || t <= 0
         || !mult || mult <= 0) return
     const derived = Math.max(100, Math.min(1000000, Math.round(t / mult)))
-    if (derived !== dcaPlanBase.value) dcaPlanBase.value = derived
+    if (derived !== dcaPlanBase.value) {
+      dcaPlanTargetPending.value = t   // 随基础金额防抖 POST 同包落库
+      dcaPlanBase.value = derived
+    } else {
+      // 反推结果与当前基础一致（watch 不触发）：挂 pending 并重置防抖，
+      // 400ms 后与基础金额同包落库
+      dcaPlanTargetPending.value = t
+      _armBaseSync(dcaPlanBase.value)
+    }
   },
 })
 // 四十八轮：反推倍数来源三级优先——① 本计划已完成止盈轮次的轮均倍数

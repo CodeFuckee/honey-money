@@ -1191,7 +1191,7 @@ class _FullPrefsConn:
             val = self.settings.get(params[0])
             self._fetch_one = (val,) if val is not None else None
         elif "INSERT INTO fund_dca_plan_prefs" in sql and params:
-            code, tp, method, base, buy_day, start_date = params
+            code, tp, method, base, buy_day, start_date, target = params
             old = self.prefs.get(code, {})
             self.prefs[code] = {
                 "tp": tp if tp is not None else old.get("tp", 0.2),
@@ -1200,13 +1200,15 @@ class _FullPrefsConn:
                 "buy_day": buy_day if buy_day is not None else old.get("buy_day"),
                 "start_date": (start_date if start_date is not None
                                else old.get("start_date")),
+                "target": (target if target is not None
+                           else old.get("target")),
             }
         elif "FROM fund_dca_plan_prefs" in sql and s.startswith("SELECT") and params:
             p = self.prefs.get(params[0])
             if p is not None:
                 self._fetch_one = (
                     p.get("tp"), p.get("method"), p.get("base"),
-                    p.get("buy_day"), p.get("start_date"),
+                    p.get("buy_day"), p.get("start_date"), p.get("target"),
                 )
 
     def fetchone(self):
@@ -1250,6 +1252,69 @@ class TestPlanFundAndFullPrefs:
         assert "ADD COLUMN IF NOT EXISTS base" in sqls
         assert "ADD COLUMN IF NOT EXISTS buy_day" in sqls
         assert "ADD COLUMN IF NOT EXISTS start_date" in sqls
+        assert "ADD COLUMN IF NOT EXISTS target" in sqls
+
+    def test_save_target_pin_and_partial_preserve(self, monkeypatch):
+        """五十七轮：target（期望月投钉住值）随 POST /config 落库——
+        单独传 {code, target} 可写入并在响应/saved_prefs 回读；只传别的
+        字段时 COALESCE 保留既有钉住值不覆盖。"""
+        import datetime as dt
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn(prefs={
+            "000311": {"tp": 0.3, "method": "pl_ladder_stop", "base": 7042.0,
+                       "buy_day": 10,
+                       "start_date": dt.date(2026, 12, 10), "target": 2894.0},
+        })
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+
+        # 单独更新 target（基础金额不动）
+        r = client.post("/api/funds/dca/plan/config",
+                        json={"code": "000311", "target": 3000})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["target"] == pytest.approx(3000.0)
+        assert body["base"] == pytest.approx(7042.0)
+        assert store.prefs["000311"]["target"] == pytest.approx(3000.0)
+        assert store.prefs["000311"]["base"] == pytest.approx(7042.0)
+        # 传参不含 target → COALESCE 保留钉住值
+        r2 = client.post("/api/funds/dca/plan/config",
+                         json={"code": "000311", "base": 8000})
+        assert r2.status_code == 200
+        assert r2.json()["target"] == pytest.approx(3000.0)
+        assert store.prefs["000311"]["target"] == pytest.approx(3000.0)
+        assert store.prefs["000311"]["base"] == pytest.approx(8000.0)
+
+    def test_fetch_saved_prefs_includes_target(self, monkeypatch):
+        """GET /plan 的 saved_prefs 透传 target（前端钉住显示数据源）。"""
+        import datetime as dt
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn(
+            prefs={
+                "110030": {"tp": 0.25, "method": "pl_ladder", "base": 2000.0,
+                           "buy_day": 15, "start_date": dt.date(2024, 1, 15),
+                           "target": 2894.0},
+            },
+            settings={"dca_plan_active_code": "110030"},
+        )
+        nav_110030 = _nav_frame(np.full(100, 0.001), code="110030")
+        basic = pd.DataFrame(
+            {"name": ["易方达沪深300量化增强A"], "fund_type": ["指数型-股票"],
+             "delisted": [False]},
+            index=pd.Index(["110030"], name="code"))
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        monkeypatch.setattr(dp, "_load_nav",
+                            lambda conn, codes: nav_110030)
+        monkeypatch.setattr(dp, "_load_basic", lambda conn, codes: basic)
+        out = dp.fetch_dca_plan("dsn", "110030")
+        assert out["status"] == "up"
+        assert out["saved_prefs"]["target"] == pytest.approx(2894.0)
 
     def test_partial_config_preserves_existing_fields(self, monkeypatch):
         """只传 {code, tp} 局部更新止盈点时，不覆盖该基金已存的其他计划参数。"""
@@ -1313,6 +1378,10 @@ class TestPlanFundAndFullPrefs:
             {"code": "000311", "tp": 0.2, "buy_day": 29},
             {"code": "000311", "tp": 0.2, "buy_day": True},
             {"code": "000311", "tp": 0.2, "start": "2026-99-99"},
+            {"code": "000311", "tp": 0.2, "target": 50},
+            {"code": "000311", "tp": 0.2, "target": 2_000_000},
+            {"code": "000311", "tp": 0.2, "target": True},
+            {"code": "000311", "tp": 0.2, "target": "abc"},
             {"code": "000311"},
         ):
             r = client.post("/api/funds/dca/plan/config", json=body)

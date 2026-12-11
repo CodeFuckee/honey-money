@@ -91,7 +91,7 @@ def _load_prefs(conn, code: str) -> dict | None:
     """读取该基金已保存的计划偏好（无记录 None；兼容单列旧桩）。"""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT tp, method, base, buy_day, start_date "
+            "SELECT tp, method, base, buy_day, start_date, target "
             "FROM fund_dca_plan_prefs WHERE code = %s",
             (code,))
         row = cur.fetchone()
@@ -105,8 +105,9 @@ def _load_prefs(conn, code: str) -> dict | None:
     start_raw = row[4] if len(row) > 4 else None
     start_v = (start_raw.isoformat() if hasattr(start_raw, "isoformat")
                else (str(start_raw)[:10] if start_raw else None))
+    target_v = float(row[5]) if len(row) > 5 and row[5] is not None else None
     return {"tp": tp_v, "method": method_v, "base": base_v,
-            "buy_day": day_v, "start": start_v}
+            "buy_day": day_v, "start": start_v, "target": target_v}
 
 
 def _load_active_code(conn) -> str:
@@ -156,6 +157,9 @@ ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS method VARCHAR(24);
 ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS base DOUBLE PRECISION;
 ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS buy_day INTEGER;
 ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS start_date DATE;
+-- 五十七轮：期望月投钉住值（用户显式固定，显示优先于 基础×倍数 派生——
+-- 倍数会随止盈轮次完成/回测参考刷新而漂移，钉住后期望月投不再变化）
+ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS target DOUBLE PRECISION;
 """
 
 # 历史模拟参考行（三十七轮补「止盈轮均月投入」）：轮次表该基金同方法同
@@ -866,9 +870,25 @@ def register_dca_plan_route(app):
             except (TypeError, ValueError):
                 raise HTTPException(status_code=400, detail="start 须为 ISO 日期")
 
+        target_val = None
+        if "target" in body and body.get("target") is not None:
+            raw_target = body.get("target")
+            if isinstance(raw_target, bool):
+                raise HTTPException(status_code=400,
+                                    detail="target 须在 100~1000000 之间")
+            try:
+                tg_num = float(raw_target)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400,
+                                    detail="target 须在 100~1000000 之间")
+            if not math.isfinite(tg_num) or tg_num < 100.0 or tg_num > 1_000_000.0:
+                raise HTTPException(status_code=400,
+                                    detail="target 须在 100~1000000 之间")
+            target_val = round(tg_num, 2)
+
         set_active = bool(body.get("set_active"))
         has_pref_field = any(v is not None for v in (
-            tp_val, method_val, base_val, buy_day_val, start_val))
+            tp_val, method_val, base_val, buy_day_val, start_val, target_val))
         if not has_pref_field and not set_active:
             raise HTTPException(status_code=400, detail="至少须提供一个配置项")
 
@@ -888,8 +908,8 @@ def register_dca_plan_route(app):
                         cur.execute(
                             "INSERT INTO fund_dca_plan_prefs "
                             "(code, tp, method, base, buy_day, start_date, "
-                            "updated_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, now()) "
+                            "target, updated_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, now()) "
                             "ON CONFLICT (code) DO UPDATE SET "
                             "tp = COALESCE(EXCLUDED.tp, fund_dca_plan_prefs.tp), "
                             "method = COALESCE(EXCLUDED.method, "
@@ -900,9 +920,11 @@ def register_dca_plan_route(app):
                             "fund_dca_plan_prefs.buy_day), "
                             "start_date = COALESCE(EXCLUDED.start_date, "
                             "fund_dca_plan_prefs.start_date), "
+                            "target = COALESCE(EXCLUDED.target, "
+                            "fund_dca_plan_prefs.target), "
                             "updated_at = now()",
                             (code, tp_val, method_val, base_val,
-                             buy_day_val, start_val))
+                             buy_day_val, start_val, target_val))
                 if set_active:
                     settings_store.ensure_settings_schema(conn)
                     settings_store.set_setting(conn, _ACTIVE_CODE_KEY, code)
@@ -916,13 +938,14 @@ def register_dca_plan_route(app):
         out = {"status": "up", "code": code,
                "tp": saved.get("tp") if saved.get("tp") is not None else tp_val}
         if set_active or any(saved.get(k) is not None for k in (
-                "method", "base", "buy_day", "start")):
+                "method", "base", "buy_day", "start", "target")):
             out.update({
                 "active_code": active_code,
                 "method": saved.get("method"),
                 "base": saved.get("base"),
                 "buy_day": saved.get("buy_day"),
                 "start": saved.get("start"),
+                "target": saved.get("target"),
             })
         return out
 
