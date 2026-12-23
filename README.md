@@ -147,7 +147,8 @@ backend/            Python 后端（FastAPI）
                       全史回测参考（查询配 lock_timeout/statement_timeout 防锁表
                       拖死主状态）；配套 POST delete-buy/restore-buy 手动
                       删除与恢复自动期次、POST manual-buy/delete-manual-buy
-                      手动添加与删除定投记录（按当日复权净值+一折费率折算、
+                      手动添加与删除定投记录（日期=申购日即下单日，按该日
+                      复权净值+一折费率折算、
                       替代当月自动扣款、支持 T+1 待净值与非交易日顺延）、以及
                       POST config 按基金局部/全量持久化定投方式、八档止盈点、
                       基础金额、扣款日与起始日并切换默认激活基金（存于

@@ -487,7 +487,7 @@ class TestDcaPlanPage:
         card.get_by_role("button", name="+ 添加记录").click()
         dlg = page.get_by_role("dialog", name="手动添加定投记录")
         expect(dlg).to_be_visible()
-        date_input = dlg.get_by_label("买入日期")
+        date_input = dlg.get_by_label("申购日（下单日）")
         amt_input = dlg.get_by_role("spinbutton", name="买入金额")
         expect(date_input).to_have_value(re.compile(r"^\d{4}-\d{2}-\d{2}$"))
         expect(amt_input).to_have_value("1000")
@@ -554,7 +554,7 @@ class TestDcaPlanPage:
         # 有 pending_buy=2000 时金额自动预填 2000
         expect(dlg.get_by_role("spinbutton", name="买入金额")
               ).to_have_value("2000")
-        dlg.get_by_label("买入日期").fill("2026-12-03")
+        dlg.get_by_label("申购日（下单日）").fill("2026-12-03")
         dlg.get_by_role("button", name="确定添加").click()
 
         expect(dlg).to_be_hidden(timeout=10_000)
@@ -582,13 +582,13 @@ class TestDcaPlanPage:
         dlg = page.get_by_role("dialog", name="手动添加定投记录")
 
         # 空日期拦截
-        dlg.get_by_label("买入日期").fill("")
+        dlg.get_by_label("申购日（下单日）").fill("")
         dlg.get_by_role("button", name="确定添加").click()
         expect(dlg).to_be_visible()
-        expect(dlg.get_by_role("alert")).to_contain_text("买入日期")
+        expect(dlg.get_by_role("alert")).to_contain_text("申购日")
 
         # 金额为 0 拦截
-        dlg.get_by_label("买入日期").fill("2027-02-15")
+        dlg.get_by_label("申购日（下单日）").fill("2027-02-15")
         amt_input = dlg.get_by_role("spinbutton", name="买入金额")
         amt_input.fill("0")
         amt_input.press("Tab")

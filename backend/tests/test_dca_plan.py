@@ -139,6 +139,28 @@ class TestSimulatePlanParams:
         on = simulate(dates, adj, take_profit=99.0, record_buys=True)
         assert len(on["buy_events"]) == 4   # 100 天 ≈ 4 个月度买入
 
+    def test_cur_market_value_is_pre_redeem_fee(self):
+        """simulate 结果 cur_market_value = 期末持仓扣赎回费前市值（Σ份额×
+        最新复权净值，与止盈触发线比较的左侧同一个量）；flows 末笔正现金流
+        是 _net_redeem 扣赎回费后的清算净额，二者相差一个赎回费档；无持仓
+        为 None（计划页「当前市值/当前浮盈」数据源，2026-12-23）。"""
+        from app.dca_backtest import FeeSchedule, REDEEM_EQUITY
+        g = np.full(100, 0.001)
+        dates, adj = _series(g)
+        fee = FeeSchedule(0.0015, REDEEM_EQUITY)
+        res = simulate(dates, adj, fee, take_profit=99.0, buy_day=1,
+                       record_buys=True)
+        market = sum(b[4] for b in res["buy_events"]) * adj[-1]
+        assert res["cur_market_value"] == pytest.approx(market, abs=0.01)
+        # 期末各笔持有 8~99 天均落 0.5% 档：清算净额 = 市值 × (1 − 0.5%)
+        assert res["flows"][-1][1] == pytest.approx(
+            res["cur_market_value"] * (1.0 - 0.005), abs=0.02)
+        assert res["cur_market_value"] > res["flows"][-1][1]
+        # 无持仓（计划起始日晚于全部净值日）→ None
+        empty = simulate(dates, adj, fee, take_profit=99.0, buy_day=1,
+                         not_before=dates[-1] + pd.Timedelta(days=1))
+        assert empty["cur_market_value"] is None
+
 
 # ===== build_plan：状态派生 / 预告 / 止盈表 =====
 
@@ -182,6 +204,39 @@ class TestBuildPlan:
         assert out["state"]["invested"] == pytest.approx(inv, abs=0.02)
         assert out["state"]["profit_rate"] == pytest.approx(
             out["state"]["value"] / inv - 1.0, abs=1e-4)
+
+    def test_state_value_is_pre_redeem_fee_market_value(self):
+        """复现 2026-12-23 用户实测：计划页「当前浮盈」比天天基金持有收益率
+        低一档赎回费（生产 000311：页面 -1.41% vs 扣赎回费前 -0.92%）。
+        state.value 须为扣赎回费前市值 = Σ份额 × 最新复权净值——与止盈
+        触发线、页面「扣赎回费前」提示、天天基金持有收益同口径；原实现取
+        flows 末笔正现金流（_net_redeem 扣赎回费后的净额），持有 7~365 天档
+        浮盈被系统性低估 0.5pp、距止盈线虚大 0.5pp。"""
+        g = np.full(100, 0.001)   # 3 期买入（1/10、2/10、3/10），持有均 <365 天 → 0.5% 档
+        out = self._plan(g)
+        adj_last = float(np.cumprod(1.0 + g)[-1])   # _nav_frame：复权净值 = 单位净值链
+        gross = sum(b["shares"] for b in out["buys"]) * adj_last
+        assert out["state"]["value"] == pytest.approx(gross, abs=0.02)
+        inv = out["state"]["invested"]
+        assert out["state"]["profit_rate"] == pytest.approx(
+            gross / inv - 1.0, abs=1e-4)
+        assert out["state"]["tp_gap"] == pytest.approx(
+            out["plan"]["tp"] - out["state"]["profit_rate"], abs=1e-4)
+
+    def test_state_value_pre_redeem_fee_in_round_after_take_profit(self):
+        """止盈后重开的当前轮同样取扣赎回费前市值（上一轮清算净额已计入
+        realized，不混入当前轮市值）。"""
+        g = np.full(200, 0.001)
+        g[30] = 0.30      # 1-31 触发 20% 止盈，2/10 起重开一轮
+        out = self._plan(g)
+        assert out["state"]["rounds"] >= 1
+        last_tp = pd.Timestamp(out["state"]["last_tp"])
+        adj_last = float(np.cumprod(1.0 + g)[-1])
+        cur_shares = sum(b["shares"] for b in out["buys"]
+                         if pd.Timestamp(b["date"]) > last_tp)
+        assert cur_shares > 0
+        assert out["state"]["value"] == pytest.approx(
+            cur_shares * adj_last, abs=0.02)
 
     def test_take_profit_mid_plan_resets_round(self):
         """计划期内触发止盈：rounds≥1、tps 表有记录、当前轮状态只含止盈后
@@ -747,6 +802,28 @@ class TestBuildPlanManual:
         assert out["manual_buys"] == [
             {"id": 4, "date": "2024-02-15", "amount": 2000.0}
         ]
+
+    def test_manual_buy_priced_on_order_date_nav(self):
+        """手动记录的日期 = 申购日（下单日）：按该日净值成交折份额，不是
+        次日份额确认日的净值（2026-12-23 用户实测：记录填了确认日 12-14，
+        引擎按 12-14 净值 2.4640 折算，与 12-11 净值 2.4590 的真实成交
+        差 0.2pp——弹窗文案同轮改为「申购日（下单日）」防复发）。"""
+        g = np.full(30, 0.005)              # 每日 +0.5%：隔日净值差异显著
+        nav = _nav_frame(g)                 # 2024-01-01 ~ 01-30
+        adj = np.cumprod(1.0 + g)
+        out = dca_plan.build_plan(
+            nav, "测试沪深300指数增强A", "指数型-股票",
+            method="amount", tp=0.99, base=1000, buy_day=10,
+            start="2024-01-01",
+            manual_buys=[{"id": 1, "date": "2024-01-15", "amount": 7042.0}],
+        )
+        row = next(b for b in out["buys"] if b["id"] == 1)
+        assert row["date"] == "2024-01-15"
+        assert row["nav"] == pytest.approx(float(adj[14]), abs=1e-4)   # 申购日净值
+        expected = 7042.0 / 1.0015 / adj[14]       # 按申购日净值成交
+        assert row["shares"] == pytest.approx(expected, rel=1e-4)
+        next_day = 7042.0 / 1.0015 / adj[15]       # 若误用次日（份额确认日）净值
+        assert abs(row["shares"] - next_day) > expected * 0.004
 
     def test_weekend_manual_buy_preserves_input_date(self):
         """非交易日手动买入在 build_plan 中顺延至下一净值日并保留 input_date。"""

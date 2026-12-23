@@ -339,6 +339,13 @@ def _finalize_tp_state(st: dict, dates: pd.DatetimeIndex, adj: np.ndarray,
         "cur_invested": cur_invested,
         "cur_profit_rate": cur_pr,
         "cur_xirr": cur_xirr,
+        # 期末持仓扣赎回费前市值（Σ份额×最新复权净值，= 止盈触发线比较的
+        # 左侧；无持仓 None）。个人定投计划页「当前市值/当前浮盈」数据源
+        # （2026-12-23：原取 flows 末笔正现金流 = _net_redeem 扣赎回费后的
+        # 净额，持有 7~365 天档浮盈被系统性低估 0.5pp，与页面「扣赎回费前」
+        # 提示及天天基金持有收益不符）
+        "cur_market_value": (float(st["basis_units"] * adj[-1])
+                             if st["basis_units"] > 0 else None),
     }
 
 

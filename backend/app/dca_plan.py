@@ -11,7 +11,11 @@
   的回撤预估倍数与金额，**以扣款日实际回撤为准**（倍数只对回撤/浮盈亏
   梯度方式可预估，等额/等份额恒 1×）；
 - 「当前轮进行中」状态（本轮已投/市值/浮盈/距止盈线）由 flows/buy_events
-  派生——引擎 cur_* 已是已落袋口径（三十二轮），计划页展示的是进行中轮次。
+  派生——引擎 cur_* 已是已落袋口径（三十二轮），计划页展示的是进行中轮次；
+  市值取引擎 cur_market_value（**扣赎回费前**，与止盈触发线、天天基金
+  持有收益同口径；赎回费只在真实赎回时才发生）；
+- 手动买入记录的日期 = **申购日（下单日，按该日净值成交）**，不是份额
+  确认日（T+1）——15:00 前下单按当日净值、15:00 后按下一交易日净值。
 
 降级契约同族：PG 不可达/基金无数据 → 200 status=down（不抛）。
 """
@@ -267,21 +271,25 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
            for ev in res["round_events"]]
 
     # —— 当前轮进行中状态（flows 派生：上次止盈之后的已确认买入 + 期末市值）——
+    # 市值取引擎 cur_market_value（扣赎回费前）——flows 末笔正现金流是扣赎回费
+    # 后的清算净额，不能当「当前市值」（2026-12-23 用户实测：浮盈被低估一档
+    # 赎回费，与天天基金持有收益对不上）
     last_tp_ts = pd.Timestamp(res["last_tp"]) if res["last_tp"] else None
+    market_value = res["cur_market_value"]
     cur_invested = cur_value = cur_pr = None
     if last_tp_ts is not None:
         after = [(d, a) for d, a in res["flows"] if d > last_tp_ts]
         cur_invested = round(-sum(a for _, a in after if a < 0), 2)
-        pos = [a for _, a in after if a > 0]
-        cur_value = round(pos[-1], 2) if pos else 0.0
+        cur_value = (round(market_value, 2)
+                     if market_value is not None else 0.0)
         if cur_invested > 0 and cur_value:
             cur_pr = round(cur_value / cur_invested - 1.0, 4)
     elif res["rounds"] == 0 and confirmed_buys:
-        # 从未止盈：整段就是一个进行中轮次——期末现金流即当前市值
-        pos = [a for _, a in res["flows"] if a > 0]
+        # 从未止盈：整段就是一个进行中轮次——期末持仓市值即当前市值
         negs = [-a for _, a in res["flows"] if a < 0]
         cur_invested = round(sum(negs), 2)
-        cur_value = round(pos[-1], 2) if pos else 0.0
+        cur_value = (round(market_value, 2)
+                     if market_value is not None else 0.0)
         cur_pr = (round(cur_value / cur_invested - 1.0, 4)
                   if cur_invested > 0 and cur_value else None)
 

@@ -2127,7 +2127,7 @@ async function submitDcaManualBuy() {
   const date = String(dcaManualDate.value || '').trim()
   const amount = Number(dcaManualAmount.value)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    dcaManualErr.value = '请选择有效的买入日期'
+    dcaManualErr.value = '请选择有效的申购日'
     return
   }
   if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) {
@@ -5793,9 +5793,9 @@ watch(
               <Dialog v-model:visible="dcaManualVisible" modal header="手动添加定投记录"
                 :style="{ width: '420px' }">
                 <div class="manual-form-row">
-                  <label for="dca-manual-date">买入日期</label>
+                  <label for="dca-manual-date">申购日（下单日）</label>
                   <input id="dca-manual-date" type="date" v-model="dcaManualDate"
-                    aria-label="买入日期" class="manual-input" />
+                    aria-label="申购日（下单日）" class="manual-input" />
                 </div>
                 <div class="manual-form-row">
                   <label for="dca-manual-amount">买入金额（元）</label>
@@ -5805,7 +5805,7 @@ watch(
                     style="width: 100%" />
                 </div>
                 <p class="note" style="margin: 8px 0 0">
-                  按当日复权净值与计划费率（A 类申购一折）自动折算份额；非交易日顺延至下一净值日；当日净值尚未入库时标「待净值」，待入库后自动生效。同月允许多笔，并替代当月自动推演扣款。
+                  按申购日当日净值成交（交易日 15:00 前下单算当天，15:00 后算下一交易日；份额次日确认——请填下单日，不是份额确认日）。系统按该日净值与计划费率（A 类申购一折）自动折算份额，非交易日顺延至下一净值日；该日净值尚未入库时标「待净值」，入库后自动生效。同月允许多笔，并替代当月自动推演扣款。
                 </p>
                 <p class="note" v-if="dcaManualErr" role="alert"
                   style="color: #da1e28; margin: 8px 0 0">{{ dcaManualErr }}</p>
