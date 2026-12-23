@@ -1010,6 +1010,7 @@ function onDcaSort(e) {
   loadDca()
 }
 const pct1 = v => v == null ? '—' : (v >= 0 ? '+' : '') + (v * 100).toFixed(1) + '%'
+const pct3 = v => v == null ? '—' : (v >= 0 ? '+' : '') + (v * 100).toFixed(3) + '%'
 const pctp = v => v == null ? '—' : (v * 100).toFixed(1) + '%'
 const pct0 = v => v == null ? '—' : (v * 100).toFixed(0) + '%'
 const fmtAmt = v => v == null ? '—' : fmt(Math.round(v)) + ' 元'
@@ -5632,7 +5633,7 @@ watch(
                 <div class="dc-item">
                   <div class="dc-label" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈">当前浮盈<span class="dc-hint">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
                   <div class="dc-value"><span v-if="dcaPlan.body.state.profit_rate != null"
-                    :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(dcaPlan.body.state.profit_rate) }}</span><span v-else>—</span></div>
+                    :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct3(dcaPlan.body.state.profit_rate) }}</span><span v-else>—</span></div>
                 </div>
                 <div class="dc-item">
                   <div class="dc-label" title="距止盈线还差多少个百分点（负数=已越线）">距止盈线<span class="dc-hint">浮盈口径</span></div>

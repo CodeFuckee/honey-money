@@ -43,6 +43,9 @@
 - E2E-528 P0 期望月投反推不自反馈（2026-12-06 五十轮）：键入 3000 反推基础
   2000 落库后跨多个防抖周期，重查 loading 窗口不得把基础金额改写成期望本身
   （3000），落库请求不出现 base 横跳。
+- E2E-534 P0 当前浮盈显示 3 位小数（2026-12-23 五十九轮）：状态卡「当前浮盈」
+  固定 3 位小数（+12.346% / -0.720% / +5.000% 补零；无持仓仍显 —），涨跌
+  着色不变；相邻回归：同卡「距止盈线」与行动卡「关注浮盈」维持 1 位小数。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -1085,6 +1088,43 @@ class TestDcaPlanPage:
         cfg = [c for c in mock_plan
                if isinstance(c, tuple) and c[0] == "config"]
         assert cfg and cfg[-1][1].get("base") == 1000, cfg
+
+    def test_current_profit_rate_three_decimals(self, servers, page,
+                                                mock_plan):
+        """E2E-534（五十九轮）：状态卡「当前浮盈」固定显示 3 位小数——
+        0.123456 → +12.346%（1 位小数只能看到 +12.3%）、-0.0072 → -0.720%
+        （1 位小数会抹成 -0.7%）、0.05 → +5.000%（补零）、None → —；涨跌
+        着色不变。相邻回归：同卡「距止盈线」与行动卡「关注浮盈」维持 1 位
+        小数（本次只改「当前浮盈」）。"""
+        _, frontend_port = servers
+        state = {"profit_rate": 0.123456}
+
+        def plan_handler(route):
+            b = _plan_body()
+            b["state"]["profit_rate"] = state["profit_rate"]
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        item = page.locator(".dc-item", has_text="当前浮盈")
+        for rate, shown, cls in [(0.123456, "+12.346%", "chg-up"),
+                                 (-0.0072, "-0.720%", "chg-down"),
+                                 (0.05, "+5.000%", "chg-up")]:
+            state["profit_rate"] = rate
+            _open_plan(page, frontend_port)
+            val = item.locator(".dc-value")
+            expect(val).to_have_text(shown)
+            expect(val.locator("span")).to_have_class(cls)
+            if rate == 0.123456:
+                # 相邻回归：其余浮盈相关字段维持 1 位小数
+                expect(page.locator(".dc-item", has_text="距止盈线")
+                       .locator(".dc-value")).to_have_text("+15.0%")
+                expect(page.locator(".dc-item", has_text="关注浮盈")
+                       .locator(".dc-value")).to_have_text("关注浮盈 +12.3%")
+        # 无持仓（首期未扣款）仍显 —
+        state["profit_rate"] = None
+        _open_plan(page, frontend_port)
+        expect(item.locator(".dc-value")).to_have_text("—")
 
 
 # ===== 五十一轮：止盈策略对比卡（GET /api/funds/dca/tp-compare） =====
