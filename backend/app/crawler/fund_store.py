@@ -7,6 +7,11 @@
 无状态设计同 crawler/store.py：所有方法接收已打开的 psycopg 连接。
 """
 
+import re
+
+import psycopg
+
+from ..settings_store import KEY_DCA_PLAN_ACTIVE_CODE
 from .store import Store
 
 _DDL_FUND = """
@@ -108,3 +113,32 @@ class FundStore(Store):
                 cur.execute(
                     "SELECT code, max(nav_date) FROM fund_nav GROUP BY code")
             return dict(cur.fetchall())
+
+    def fund_nav_rowcount(self, conn, code: str,
+                          source: str = "fund_em") -> int:
+        """某只基金库内净值行数（计划基金回补前后之差 = 本次补入行数）。"""
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM fund_nav "
+                "WHERE code = %s AND source = %s", (code, source))
+            row = cur.fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+
+    def plan_fund_codes(self, conn) -> list[str]:
+        """定投计划涉及的基金代码（计划偏好表 ∪ 当前激活基金，升序去重）。
+
+        两张表都由计划页首次使用时才建：库内尚无 → 存档点内报缺表，返回
+        空（没有计划基金就没有回补对象），不拖垮调用它的日更净值任务。
+        """
+        try:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT code FROM fund_dca_plan_prefs "
+                        "UNION SELECT value FROM app_settings "
+                        "WHERE key = %s", (KEY_DCA_PLAN_ACTIVE_CODE,))
+                    rows = cur.fetchall()
+        except psycopg.errors.UndefinedTable:
+            return []
+        return sorted({c for c in (str(r[0]).strip() for r in rows if r and r[0])
+                       if re.fullmatch(r"\d{6}", c)})

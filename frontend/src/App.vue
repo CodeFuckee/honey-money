@@ -1867,8 +1867,26 @@ function openDcaPlanConfig() {
   // 预填当前基础金额对应的期望月投（= 基础×倍数），与页头显示一致
   dcaCfgTarget.value = dcaCfgTargetPreview.value
   dcaCfgTargetPreset.value = dcaCfgTarget.value   // 五十七轮：脏检查基准
+  dcaCfgSubRate.value = dcaPlanSavedSubRatePct.value   // 六十轮：落库实际申购费率
   dcaCfgVisible.value = true
 }
+// 实际申购费率（六十轮）：类型近似（指数类 1.5%×一折=0.15%）与真实成交费率
+// 可能不同（000311 名义 1.20%×一折=0.12%），浮盈随之偏差。弹窗字段用百分数
+// （填 0.12 即 0.12%），落库为小数；null = 未配置 → 沿用类型近似。
+const dcaCfgSubRate = ref(null)
+// 落库值（百分数）：弹窗预填 + 保存时脏检查基准（未改动不下发）
+const dcaPlanSavedSubRatePct = computed(() => {
+  const r = dcaPlan.value.body?.saved_prefs?.sub_rate
+  if (r == null || !Number.isFinite(Number(r))) return null
+  return Number((Number(r) * 100).toFixed(4))
+})
+// 生效申购费率文案：自定义显数值；未配置显类型近似值并标注来源
+const dcaSubRateText = computed(() => {
+  const p = dcaPlan.value.body?.plan
+  if (!p || p.sub_rate == null || !Number.isFinite(Number(p.sub_rate))) return ''
+  const pct = Number((Number(p.sub_rate) * 100).toFixed(4))
+  return `申购费 ${pct}%${p.sub_rate_custom ? '' : '（按类型近似）'}`
+})
 // 期望月投（四十五轮追改）：设置弹窗内联动基础金额——填写后按止盈轮均
 // 月投入倍数反推基础金额（= 期望 ÷ 倍数），双向：改基础金额也重算期望预览；
 // 倍数锚定服务端落库 plan.base（与页头共用 dcaPlanRoundStats，无轮次时置灰）。
@@ -1956,6 +1974,17 @@ async function saveDcaPlanConfig() {
     dcaCfgErr.value = '请选择有效的计划起始日'
     return
   }
+  // 六十轮：实际申购费率——留空=未配置；填了须在 0 ~ 5% 之间（不设输入框
+  // 钳制，越界由这里显式报错，不悄悄改成边界值）
+  const subTyped = (dcaCfgSubRate.value === null
+                    || dcaCfgSubRate.value === undefined
+                    || dcaCfgSubRate.value === '')
+    ? null : Number(dcaCfgSubRate.value)
+  if (subTyped !== null && (!Number.isFinite(subTyped) || subTyped < 0
+                            || subTyped > 5)) {
+    dcaCfgErr.value = '实际申购费率须在 0 ~ 5 % 之间（留空则按基金类型近似）'
+    return
+  }
   dcaCfgErr.value = ''
   dcaCfgSaving.value = true
   // 五十七轮：弹窗期望月投一并落库钉住——脏检查：用户手改过钉用户值，
@@ -1968,12 +1997,17 @@ async function saveDcaPlanConfig() {
     ? dcaCfgTargetPreview.value : typed
   const targetPatch = (Number.isFinite(pin) && pin >= 100
                        && pin <= 1000000) ? { target: pin } : {}
+  // 六十轮：实际申购费率只在改动时下发——未传=库内不动，清空=null 清除
+  // （回到类型近似）；整数值 ÷100 落库为小数（后端再按 6 位小数取整）
+  const subPatch = subTyped === dcaPlanSavedSubRatePct.value
+    ? {} : { sub_rate: subTyped === null ? null : subTyped / 100 }
   try {
     const r = await fetch('/api/funds/dca/plan/config', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         code, method: dcaCfgMethod.value, tp: Number(dcaCfgTp.value),
         base, buy_day: day, start, set_active: true, ...targetPatch,
+        ...subPatch,
       }),
     })
     const body = await apiJson(r)
@@ -5598,7 +5632,7 @@ watch(
                     <div class="dc-value mono">{{ dcaPlan.body.nav_info.unit_nav != null ? dcaPlan.body.nav_info.unit_nav.toFixed(4) : '—' }}</div>
                     <div class="dc-label" style="font-weight: 400">累计净值 <span class="mono">{{ dcaPlan.body.nav_info.accum_nav != null ? dcaPlan.body.nav_info.accum_nav.toFixed(4) : '—' }}</span></div>
                   </div>
-                  <div class="dc-item" title="计划重放与历史回测引擎使用的复权净值（分红再投资口径，从全史首日起链乘归一）；复权因子 = 复权净值 ÷ 单位净值">
+                  <div class="dc-item" title="计划重放使用的复权净值（净值口径链：单位净值+分红，任意两日之比即真实持有收益；与回测页的日增长率连乘链有千分位级差异）；复权因子 = 复权净值 ÷ 单位净值">
                     <div class="dc-label">回测复权净值<span class="dc-hint mono">{{ dcaPlan.body.nav_info.date }}</span></div>
                     <div class="dc-value mono" style="color: #0f62fe">{{ dcaPlan.body.nav_info.adj_nav != null ? dcaPlan.body.nav_info.adj_nav.toFixed(4) : '—' }}</div>
                     <div class="dc-label" style="font-weight: 400">复权因子 <span class="mono">{{ dcaPlan.body.nav_info.adj_factor != null ? dcaPlan.body.nav_info.adj_factor.toFixed(4) + '×' : '—' }}</span></div>
@@ -5630,8 +5664,8 @@ watch(
                   <div class="dc-label" title="当前轮持仓按最新净值折算的市值（扣赎回费前）">当前市值<span class="dc-hint">进行中</span></div>
                   <div class="dc-value">{{ dcaPlan.body.state.value ? fmt(dcaPlan.body.state.value) + ' 元' : '—' }}</div>
                 </div>
-                <div class="dc-item">
-                  <div class="dc-label" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈">当前浮盈<span class="dc-hint">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
+                  <div class="dc-item">
+                    <div class="dc-label" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈。市值按净值口径：申购净额 ÷ 成交日单位净值 × 最新单位净值（与基金 APP「份额 × 最新净值」同式），申购费率见「每期买入记录」">当前浮盈<span class="dc-hint">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
                   <div class="dc-value"><span v-if="dcaPlan.body.state.profit_rate != null"
                     :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct3(dcaPlan.body.state.profit_rate) }}</span><span v-else>—</span></div>
                 </div>
@@ -5663,7 +5697,7 @@ watch(
               <!-- 每期买入记录 -->
               <div class="card" style="padding: 14px 16px 18px; margin: 12px 0">
                 <div style="display: flex; align-items: center; justify-content: space-between; margin: 0 0 8px; gap: 8px; flex-wrap: wrap">
-                  <h3 class="h2" style="margin: 0">每期买入记录<span class="dc-hint" style="margin-left: 6px">{{ dcaPlanBuys.length }} 期 · 第 {{ dcaPlanStart }} 起投</span></h3>
+                  <h3 class="h2" style="margin: 0">每期买入记录<span class="dc-hint" style="margin-left: 6px">{{ dcaPlanBuys.length }} 期 · 第 {{ dcaPlanStart }} 起投<template v-if="dcaSubRateText"> · <a href="#" class="dc-fee-link" data-sub-rate-link title="计划重放当前使用的申购费率。与基金 APP 的成交费率对不上时，点此填实际费率" @click.prevent="openDcaPlanConfig">{{ dcaSubRateText }}</a></template></span></h3>
                   <button class="src-seg-btn" @click="openDcaManualDialog">+ 添加记录</button>
                 </div>
                 <DataTable :value="dcaPlanBuys" paginator :rows="12" dataKey="rowKey"
@@ -5887,11 +5921,23 @@ watch(
                     无任何轮次历史（含历史回测），按默认 1.0× 处理（基础金额 = 期望月投）。
                   </p>
                 </div>
-                <div class="manual-form-row">
-                  <label for="dca-cfg-start">计划起始日</label>
-                  <input id="dca-cfg-start" type="date" v-model="dcaCfgStart"
-                    aria-label="计划起始日" class="manual-input" />
+                <div class="cfg-two-col">
+                  <div class="manual-form-row">
+                    <label for="dca-cfg-sub-rate" title="按成交记录里的实际申购费率填写（外扣法）。类型近似与实际成交费率不同时，当前浮盈会与基金 APP 对不上">实际申购费率（%，可选）</label>
+                    <InputNumber v-model="dcaCfgSubRate" :maxFractionDigits="4"
+                      :useGrouping="false" size="small" inputId="dca-cfg-sub-rate"
+                      aria-label="实际申购费率" style="width: 100%"
+                      placeholder="留空按类型近似" />
+                  </div>
+                  <div class="manual-form-row">
+                    <label for="dca-cfg-start">计划起始日</label>
+                    <input id="dca-cfg-start" type="date" v-model="dcaCfgStart"
+                      aria-label="计划起始日" class="manual-input" />
+                  </div>
                 </div>
+                <p class="note" style="margin: 2px 0 0" data-sub-rate-note>
+                  按成交记录里的实际申购费率填写（如 000311 名义 1.20% 一折后填 0.12；零申购费渠道填 0），当前浮盈按它重算。留空则按基金类型近似（股票/指数类 1.5% 一折 = 0.15%），可能与实际成交费率不同。
+                </p>
                 <p class="note" style="margin: 4px 0 0">
                   保存后将切换为当前默认定投基金，并按基金记住上述全部参数；切回其他已配置过的基金时，原有参数与手动买入记录均保留。
                 </p>
@@ -7827,6 +7873,7 @@ body {
 .dc-note { font-size: 12px; color: #6b7a93; margin-top: 3px; }
 .dc-hint { font-size: 11px; font-weight: 400; color: #5a6b85; background: #e8f0fc;
   border-radius: 999px; padding: 1px 8px; margin-left: 6px; }
+.dc-fee-link { color: #0f62fe; text-decoration: underline dotted; cursor: pointer; }
 .dc-best { background: #f3f9ea; border: 1px solid #c9e4a2; border-radius: 8px;
   padding: 10px 12px 12px; }
 .dc-best .dc-label { color: #56742f; }

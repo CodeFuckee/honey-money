@@ -1,9 +1,10 @@
 """应用级键值设置（app_settings 表）。
 
-当前唯一设置项 backtest_min_span_days：回测年化的基金运作期限下限
+当前设置项 backtest_min_span_days：回测年化的基金运作期限下限
 （天），替代 dca_backtest.MIN_SPAN_DAYS 常量的两处判定（全窗口年化与
 止盈后当前轮年化，同值联动）。取值 90~3650、默认 90、不可关闭
 （2026-11-24 用户定案）；修改后下一次回测生效（存量行不重算）。
+另仅登记定投计划激活基金代码的键名常量（读写归 dca_plan）。
 本模块不依赖任何业务模块（default 由调用方传引擎常量，防循环导入）。
 """
 
@@ -18,6 +19,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 KEY_MIN_SPAN_DAYS = "backtest_min_span_days"
 MIN_SPAN_FLOOR = 90
 MIN_SPAN_CEIL = 3650
+# 定投计划当前激活基金代码（值 = 6 位基金代码）：计划页读写、日更净值任务
+# 末尾的「计划基金全史回补」按它找回补对象——键名单一事实源（六十轮）
+KEY_DCA_PLAN_ACTIVE_CODE = "dca_plan_active_code"
 
 
 def ensure_settings_schema(conn) -> None:

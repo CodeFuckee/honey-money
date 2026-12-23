@@ -46,6 +46,11 @@
 - E2E-534 P0 当前浮盈显示 3 位小数（2026-12-23 五十九轮）：状态卡「当前浮盈」
   固定 3 位小数（+12.346% / -0.720% / +5.000% 补零；无持仓仍显 —），涨跌
   着色不变；相邻回归：同卡「距止盈线」与行动卡「关注浮盈」维持 1 位小数。
+- E2E-535 P0 设置弹窗实际申购费率（2026-12-23 六十轮）：填 0.12 保存 →
+  POST /config 带 sub_rate=0.0012；重开预填 0.12、不改不下发；清空 → null
+  清除；填 6（>5%）校验拦截不发请求；卡头费率文案随落库值切换。
+- E2E-536 P1 买入记录卡头生效申购费率（2026-12-23 六十轮）：自定义/零费率/
+  类型近似三态文案，点费率打开设置弹窗，旧后端无字段不显示。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -1125,6 +1130,118 @@ class TestDcaPlanPage:
         state["profit_rate"] = None
         _open_plan(page, frontend_port)
         expect(item.locator(".dc-value")).to_have_text("—")
+
+    def test_config_dialog_actual_sub_rate(self, servers, page):
+        """E2E-535（六十轮）：「设置计划」弹窗新增「实际申购费率（%，可选）」——
+        未配置时留空；填 0.12 保存 → POST /config 带 sub_rate=0.0012（000311
+        名义 1.20% 一折的实际成交费率）；重开弹窗预填 0.12、不改直接保存则
+        请求不带 sub_rate（库内不动）；清空保存 → sub_rate=null 清除；填 6
+        （>5%）被校验拦截、弹窗不关、不发请求。相邻回归：买入记录卡头的费率
+        文案随落库值切换（0.12% ↔ 0.15% 按类型近似）。"""
+        _, frontend_port = servers
+        state = {"sub_rate": None}
+        posts = []
+
+        def plan_handler(route):
+            if route.request.method == "POST":
+                posts.append(json.loads(route.request.post_data or "{}"))
+                if "sub_rate" in posts[-1]:
+                    state["sub_rate"] = posts[-1]["sub_rate"]
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up", "code": "000311",
+                                               "sub_rate": state["sub_rate"]}))
+                return
+            b = _plan_body()
+            b["plan"]["sub_rate"] = (state["sub_rate"] if state["sub_rate"] is not None
+                                     else 0.0015)
+            b["plan"]["sub_rate_custom"] = state["sub_rate"] is not None
+            b["saved_prefs"] = {"sub_rate": state["sub_rate"]}
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        page.route("**/api/funds/dca/plan/config", plan_handler)
+        fee = page.locator("[data-sub-rate-link]")
+
+        _open_plan(page, frontend_port)
+        expect(fee).to_have_text("申购费 0.15%（按类型近似）")
+
+        # ① 填实际费率 0.12% → 下发 sub_rate=0.0012 → 卡头显示 0.12%
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        sub_in = dlg.get_by_role("spinbutton", name="实际申购费率")
+        expect(sub_in).to_have_value("")
+        expect(dlg.locator("[data-sub-rate-note]")).to_contain_text("填 0.12")
+        sub_in.fill("0.12")
+        sub_in.press("Tab")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        assert len(posts) == 1 and abs(posts[0]["sub_rate"] - 0.0012) < 1e-9, posts
+        expect(fee).to_have_text("申购费 0.12%", timeout=5_000)
+
+        # ② 重开：预填落库值 0.12；不改直接保存 → 请求不带 sub_rate
+        page.get_by_role("button", name="设置计划").click()
+        expect(sub_in).to_have_value("0.12")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        assert len(posts) == 2 and "sub_rate" not in posts[1], posts
+
+        # ③ 清空保存 → sub_rate=null 清除 → 回到类型近似
+        page.get_by_role("button", name="设置计划").click()
+        sub_in.fill("")
+        sub_in.press("Tab")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        assert len(posts) == 3 and posts[2]["sub_rate"] is None, posts
+        expect(fee).to_have_text("申购费 0.15%（按类型近似）", timeout=5_000)
+
+        # ④ 越界（6% > 5%）：显式报错、弹窗不关、不发请求
+        page.get_by_role("button", name="设置计划").click()
+        sub_in.fill("6")
+        sub_in.press("Tab")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg.locator("p.note[role=alert]")).to_contain_text(
+            "实际申购费率须在 0 ~ 5 % 之间")
+        expect(dlg).to_be_visible()
+        assert len(posts) == 3, posts
+        dlg.get_by_role("button", name="取消").click()
+
+    def test_buys_header_shows_effective_sub_rate(self, servers, page):
+        """E2E-536（六十轮）：买入记录卡头显示计划当前生效的申购费率——
+        自定义显「申购费 0.12%」、零费率显「申购费 0%」、未配置显类型近似值并
+        标注「（按类型近似）」；点费率链接打开「定投计划设置」弹窗；旧后端
+        无 sub_rate 字段时不显示该链接。"""
+        _, frontend_port = servers
+        state = {"plan": {"sub_rate": 0.0015, "sub_rate_custom": False}}
+        fee = page.locator("[data-sub-rate-link]")
+
+        def plan_handler(route):
+            b = _plan_body()
+            b["plan"].update(state["plan"])
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        for plan_extra, shown in [
+                ({"sub_rate": 0.0015, "sub_rate_custom": False},
+                 "申购费 0.15%（按类型近似）"),
+                ({"sub_rate": 0.0012, "sub_rate_custom": True}, "申购费 0.12%"),
+                ({"sub_rate": 0.0, "sub_rate_custom": True}, "申购费 0%"),
+                ({"sub_rate": 0.0008, "sub_rate_custom": True}, "申购费 0.08%")]:
+            state["plan"] = plan_extra
+            _open_plan(page, frontend_port)
+            expect(fee).to_have_text(shown)
+        # 卡头其余文案不变
+        expect(page.locator(".card", has_text="每期买入记录").locator("h3")
+              ).to_contain_text("4 期 · 第 2026-12-02 起投")
+        # 点费率 → 打开设置弹窗
+        fee.click()
+        expect(page.get_by_role("dialog", name="定投计划设置")).to_be_visible()
+        page.get_by_role("button", name="取消").click()
+        # 旧后端（无 sub_rate 字段）：不显示费率链接
+        state["plan"] = {}
+        _open_plan(page, frontend_port)
+        expect(fee).to_have_count(0)
 
 
 # ===== 五十一轮：止盈策略对比卡（GET /api/funds/dca/tp-compare） =====

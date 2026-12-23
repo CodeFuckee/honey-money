@@ -1268,7 +1268,8 @@ class _FullPrefsConn:
             val = self.settings.get(params[0])
             self._fetch_one = (val,) if val is not None else None
         elif "INSERT INTO fund_dca_plan_prefs" in sql and params:
-            code, tp, method, base, buy_day, start_date, target = params
+            code, tp, method, base, buy_day, start_date, target = params[:7]
+            sub_rate = params[7] if len(params) > 7 else None
             old = self.prefs.get(code, {})
             self.prefs[code] = {
                 "tp": tp if tp is not None else old.get("tp", 0.2),
@@ -1279,13 +1280,20 @@ class _FullPrefsConn:
                                else old.get("start_date")),
                 "target": (target if target is not None
                            else old.get("target")),
+                # 六十轮：sub_rate（实际申购费率）——未传时 COALESCE 保留旧值
+                "sub_rate": (sub_rate if sub_rate is not None
+                             else old.get("sub_rate")),
             }
+        elif ("UPDATE fund_dca_plan_prefs" in sql
+                and "sub_rate = NULL" in sql and params):
+            self.prefs.setdefault(params[0], {})["sub_rate"] = None
         elif "FROM fund_dca_plan_prefs" in sql and s.startswith("SELECT") and params:
             p = self.prefs.get(params[0])
             if p is not None:
                 self._fetch_one = (
                     p.get("tp"), p.get("method"), p.get("base"),
                     p.get("buy_day"), p.get("start_date"), p.get("target"),
+                    p.get("sub_rate"),
                 )
 
     def fetchone(self):
@@ -1597,6 +1605,317 @@ class TestBuildPlanNavInfo:
         assert info["accum_nav"] is None
         assert info["adj_factor"] is None
         assert info["adj_nav"] is not None
+
+
+# ===== 六十轮：计划页复权链改净值口径（与天天基金「份额×最新净值」逐分对账） =====
+
+def _rows_frame(rows, code="000311"):
+    """按显式行构造净值帧：rows=[(date, unit_nav, accum_nav, pct_chg%)]——
+    允许行间不一致（缺行、日增长率两位小数舍入、拆分/分红）以复现对账场景。"""
+    return pd.DataFrame({
+        "code": code,
+        "nav_date": pd.to_datetime([r[0] for r in rows]),
+        "unit_nav": [float(r[1]) for r in rows],
+        "accum_nav": [float(r[2]) for r in rows],
+        "pct_chg": [r[3] for r in rows],
+    })
+
+
+# 000311 线上真实行（2026-12-23 取自生产 /api/funds/000311/navs）：12-21 缺行
+# （当日实涨 +0.04%），日增长率只有两位小数（如 12-14 实涨 +0.2033% 记作 0.20）
+_TIANTIAN_ROWS = [
+    ("2026-12-10", 2.470, 2.810, 0.61),
+    ("2026-12-11", 2.459, 2.799, -0.45),     # 申购日：按当日净值 2.4590 成交
+    ("2026-12-14", 2.464, 2.804, 0.20),
+    ("2026-12-15", 2.462, 2.802, -0.08),
+    ("2026-12-16", 2.465, 2.805, 0.12),
+    ("2026-12-17", 2.466, 2.806, 0.04),
+    ("2026-12-18", 2.464, 2.804, -0.08),
+    ("2026-12-22", 2.446, 2.786, -0.77),     # 12-21 缺行
+]
+
+
+def _tiantian_plan(**kw):
+    """复现用户实测：000311 于 2026-12-11 申购 7042 元，持有至 12-22。"""
+    return dca_plan.build_plan(
+        _rows_frame(_TIANTIAN_ROWS), "景顺长城沪深300指数增强A", "指数型-股票",
+        method="pl_ladder_stop", tp=0.3, base=7042.0, buy_day=10,
+        start="2026-12-10",
+        manual_buys=[{"id": 1, "date": "2026-12-11", "amount": 7042.0}],
+        **kw)
+
+
+class TestPlanNavBasedChain:
+    """计划页复权链改「单位净值+分红」口径（六十轮）。核心不变量：持有期
+    无分红时 市值 = 本金 ÷ (1+申购费率) ÷ 成交日单位净值 × 最新单位净值
+    ——与天天基金「确认份额 × 最新净值」同式，缺行与两位小数舍入都不偏离。"""
+
+    def test_holding_value_equals_shares_times_latest_unit_nav(self):
+        out = _tiantian_plan()
+        expect = round(7042.0 / 1.0015 / 2.459 * 2.446, 2)
+        assert out["state"]["value"] == pytest.approx(expect, abs=0.01)
+        # 浮盈率 6 位精度（页面显示 3 位小数，需 0.001pp 分辨率）
+        pr = expect / 7042.0 - 1.0
+        assert out["state"]["profit_rate"] == pytest.approx(pr, abs=1e-6)
+        assert out["state"]["tp_gap"] == pytest.approx(0.3 - pr, abs=1e-6)
+
+    def test_gap_interval_uses_multi_day_total_return(self):
+        """中间缺一行（01-04 实涨 +1%）：区间收益应是跨缺行的多日总收益，
+        不是末行那个「相对缺行日」的日增长率。"""
+        from app.dca_backtest import build_growth
+        rows = [("2024-01-02", 1.0, 1.0, 0.0),            # 周二
+                ("2024-01-03", 1.02, 1.02, 2.0),          # 周三
+                ("2024-01-05", 1.035351, 1.035351, 0.5)]  # 周五（周四缺行）
+        g = build_growth(_rows_frame(rows), nav_based=True)
+        assert g[2] == pytest.approx(1.035351 / 1.02 - 1.0, abs=1e-12)
+        out = dca_plan.build_plan(
+            _rows_frame(rows), "测试A", "指数型-股票",
+            method="dd_ladder", tp=0.20, base=1000, buy_day=10,
+            start="2024-01-02")
+        assert out["state"]["value"] == pytest.approx(
+            round(1000.0 / 1.0015 * 1.035351, 2), abs=0.01)
+
+    def test_split_day_keeps_official_pct_chg(self):
+        """份额拆分日：单位净值与累计净值同步腰斩、官方日增长率正常——净值
+        口径大幅下跌且远低于官方，必须沿用官方日增长率，不得把拆分当成下跌。"""
+        from app.dca_backtest import build_growth
+        rows = [("2024-01-02", 2.0, 2.5, 0.0),
+                ("2024-01-03", 1.01, 1.25, 0.5),   # 1:2 拆分，当日实涨 0.5%
+                ("2024-01-04", 1.02, 1.25, 0.99)]
+        g = build_growth(_rows_frame(rows), nav_based=True)
+        assert g[1] == pytest.approx(0.005)
+        assert g[2] == pytest.approx(1.02 / 1.01 - 1.0, abs=1e-9)
+
+    def test_merge_day_keeps_official_pct_chg(self):
+        """份额合并/反向折算日：净值口径大幅上涨（>30%）远高于官方 → 官方。"""
+        from app.dca_backtest import build_growth
+        rows = [("2024-01-02", 1.00, 1.00, 0.0),
+                ("2024-01-03", 1.35, 1.35, 0.4),   # 1.35 份并为 1 份，当日 +0.4%
+                ("2024-01-04", 1.36, 1.36, 0.74)]
+        g = build_growth(_rows_frame(rows), nav_based=True)
+        assert g[1] == pytest.approx(0.004)
+        assert g[2] == pytest.approx(1.36 / 1.35 - 1.0, abs=1e-9)
+
+    def test_multi_day_drop_is_not_a_split(self):
+        """跨缺行的多日真实下跌（2026-11-17 实测：缺 11-16 行，两日 −8.8%，
+        末行日增率 −2.87%）不是拆分——取两日总收益。"""
+        from app.dca_backtest import build_growth
+        rows = [("2026-11-13", 2.7470, 3.1000, 0.30),   # 周五
+                ("2026-11-17", 2.5050, 2.8580, -2.87)]  # 周二（周一缺行）
+        g = build_growth(_rows_frame(rows), nav_based=True)
+        assert g[1] == pytest.approx(2.5050 / 2.7470 - 1.0, abs=1e-12)
+
+    def test_dividend_day_uses_total_return(self):
+        """分红日：单位净值回落、累计净值不变 → 区间收益含分红（不是下跌）。"""
+        from app.dca_backtest import build_growth
+        days = pd.bdate_range("2024-01-02", periods=12)
+        rows = [(d, 1.5, 1.5, 0.0) for d in days[:10].strftime("%Y-%m-%d")]
+        rows += [(days[10].strftime("%Y-%m-%d"), 1.21, 1.5, 0.0),   # 每份派 0.29，当日总收益 0
+                 (days[11].strftime("%Y-%m-%d"), 1.23, 1.5, 1.65)]
+        g = build_growth(_rows_frame(rows), nav_based=True)
+        assert g[10] == pytest.approx(0.0, abs=1e-12)
+        assert g[11] == pytest.approx(1.23 / 1.21 - 1.0, abs=1e-9)
+
+    def test_placeholder_zero_pct_uses_unit_ratio(self):
+        """官方日增率为 0 占位（QDII 遇外国节假日/周更基金）而单位净值在动：
+        净值口径自愈；日增长率链会把这天涨跌永久丢掉。"""
+        from app.dca_backtest import build_growth
+        days = pd.bdate_range("2024-01-02", periods=6)
+        rows = [(d, 1.0, 1.0, 0.0) for d in days[:4].strftime("%Y-%m-%d")]
+        rows += [(days[4].strftime("%Y-%m-%d"), 1.016, 1.0, 0.0)]   # 实涨 1.6%，官方 0.00
+        g = build_growth(_rows_frame(rows), nav_based=True)
+        assert g[4] == pytest.approx(0.016, abs=1e-12)
+
+    def test_irregular_accum_fund_keeps_official_pct_except_gaps(self):
+        """历史上做过拆分的基金（实测 000030：东财累计净值按拆分前份额计，
+        accum ≈ 1.85×unit + c）——Δ(accum−unit) 每天在变，「分红」是假的：
+        相邻日仍用官方日增率；只在跨多日区间改用纯单位净值比。"""
+        from app.dca_backtest import build_growth
+        rng = np.random.default_rng(60)
+        days = pd.bdate_range("2024-01-02", periods=70)
+        steps = rng.normal(0.0, 0.01, len(days))
+        unit = np.round(1.2 * np.cumprod(1.0 + steps), 4)
+        pct = np.round(np.r_[0.0, unit[1:] / unit[:-1] - 1.0] * 100.0, 2)
+        accum = np.round(1.85 * unit + 0.0013, 4)
+        d64 = days.values.astype("datetime64[D]")
+        i = next(k for k in range(30, 40)
+                 if np.busday_count(d64[k], d64[k + 2]) == 2)
+        keep = np.ones(len(days), dtype=bool)
+        keep[i + 1] = False        # 抽掉一行：i → i+2 跨两个工作日
+        df = _rows_frame([(str(d)[:10], u, a, p) for d, u, a, p in zip(
+            days[keep], unit[keep], accum[keep], pct[keep])])
+        g = build_growth(df, nav_based=True)
+        official = pct[keep] / 100.0
+        official[i + 1] = unit[i + 2] / unit[i] - 1.0
+        assert np.allclose(g, official, atol=1e-12)
+        # 对照：若误按「单位净值+假分红」，相邻上涨日会多算约 (r−1)×涨幅
+        # （实测 2024-09-30 000030：官方 +8.35% 被算成 +15.46%）
+        u, a = unit[keep], accum[keep]
+        j = 1 + int(np.argmax(official[1:16]))
+        bogus = ((u[j] + max((a[j] - u[j]) - (a[j - 1] - u[j - 1]), 0.0))
+                 / u[j - 1] - 1.0)
+        assert g[j] == pytest.approx(official[j], abs=1e-12)
+        assert bogus - g[j] > 0.002
+
+    def test_accum_missing_keeps_pct_chain(self):
+        """累计净值缺失 → 分红无从判断，退回日增长率链（与默认模式一致）。"""
+        from app.dca_backtest import build_growth
+        df = _rows_frame([(d, u, np.nan, p) for d, u, _a, p in _TIANTIAN_ROWS])
+        assert np.allclose(build_growth(df, nav_based=True),
+                           build_growth(df))
+
+    def test_default_mode_unchanged(self):
+        """回测链路（默认模式）逐位不变：仍按日增长率连乘（夜更回测锚）。"""
+        from app.dca_backtest import build_growth, prep_window
+        df = _rows_frame(_TIANTIAN_ROWS)
+        pct = df["pct_chg"].to_numpy(dtype=float) / 100.0
+        assert np.allclose(build_growth(df), pct)
+        assert np.allclose(build_growth(df, nav_based=False), pct)
+        _dates, adj = prep_window(df, None)
+        assert np.allclose(adj, np.cumprod(1.0 + pct))
+
+
+class TestPlanSubRate:
+    """计划可配实际申购费率（六十轮）：000311 名义 1.20% × 一折 = 0.12%，
+    类型近似（指数 1.5% × 0.1 = 0.15%）多扣约 2 元；不配置时沿用近似。"""
+
+    def test_sub_rate_override_matches_tiantian(self):
+        """天天基金成交记录：7042 元、12-11 净值 2.4590、申购费 8.44（外扣法
+        0.12%）、确认份额 2860.33；12-22 净值 2.4460 → 市值 6996.37、-0.648%。
+
+        计划页按复权净值折算份额、不做「份额保留两位小数」的登记截断，
+        市值 6996.38（多 1 分），浮盈率同为 -0.648%。"""
+        out = _tiantian_plan(sub_rate=0.0012)
+        tt_value = round(2860.33 * 2.446, 2)          # 6996.37
+        assert abs(out["state"]["value"] - tt_value) <= 0.02
+        assert out["state"]["value"] == pytest.approx(
+            round(7042.0 / 1.0012 / 2.459 * 2.446, 2), abs=0.01)
+        assert out["state"]["profit_rate"] == pytest.approx(
+            tt_value / 7042.0 - 1.0, abs=5e-6)
+        assert round(out["state"]["profit_rate"] * 100, 3) == -0.648
+        assert out["plan"]["sub_rate"] == pytest.approx(0.0012)
+        assert out["plan"]["sub_rate_custom"] is True
+
+    def test_default_type_approximation_unchanged(self):
+        out = _tiantian_plan()
+        assert out["plan"]["sub_rate"] == pytest.approx(0.0015)
+        assert out["plan"]["sub_rate_custom"] is False
+        assert out["state"]["value"] == pytest.approx(
+            round(7042.0 / 1.0015 / 2.459 * 2.446, 2), abs=0.01)
+
+    def test_zero_sub_rate_is_an_explicit_override(self):
+        """0 是合法配置（零申购费渠道），不能当成「未配置」。"""
+        out = _tiantian_plan(sub_rate=0.0)
+        assert out["plan"]["sub_rate"] == 0.0
+        assert out["plan"]["sub_rate_custom"] is True
+        assert out["state"]["value"] == pytest.approx(
+            round(7042.0 / 2.459 * 2.446, 2), abs=0.01)
+
+    def test_fetch_uses_saved_sub_rate(self, monkeypatch):
+        """GET /plan 按落库 sub_rate 重放，saved_prefs / plan 一并透传。"""
+        import datetime as dt
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn(
+            prefs={"000311": {"tp": 0.3, "method": "pl_ladder_stop",
+                              "base": 7042.0, "buy_day": 10,
+                              "start_date": dt.date(2026, 12, 10),
+                              "sub_rate": 0.0012}},
+            settings={"dca_plan_active_code": "000311"})
+        basic = pd.DataFrame(
+            {"name": ["景顺长城沪深300指数增强A"],
+             "fund_type": ["指数型-股票"], "delisted": [False]},
+            index=pd.Index(["000311"], name="code"))
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        monkeypatch.setattr(dp, "_load_nav",
+                            lambda conn, codes: _rows_frame(_TIANTIAN_ROWS))
+        monkeypatch.setattr(dp, "_load_basic",
+                            lambda conn, codes: basic.loc[
+                                [c for c in codes if c in basic.index]])
+        monkeypatch.setattr(dp, "_load_manual", lambda conn, code: [
+            {"id": 1, "date": "2026-12-11", "amount": 7042.0}])
+        out = dp.fetch_dca_plan("dsn")
+        assert out["status"] == "up", out
+        assert out["plan"]["sub_rate"] == pytest.approx(0.0012)
+        assert out["plan"]["sub_rate_custom"] is True
+        assert out["saved_prefs"]["sub_rate"] == pytest.approx(0.0012)
+        assert abs(out["state"]["value"] - round(2860.33 * 2.446, 2)) <= 0.02
+
+    def test_fetch_without_saved_sub_rate_uses_type_approximation(self,
+                                                                   monkeypatch):
+        """未配置 sub_rate（旧桩 6 列/值为 None）→ plan.sub_rate 为类型近似、
+        sub_rate_custom=False，响应字段齐全。"""
+        import datetime as dt
+        import app.dca_plan as dp
+
+        for sub in ("absent", None):
+            prefs = {"tp": 0.3, "method": "pl_ladder_stop", "base": 7042.0,
+                     "buy_day": 10, "start_date": dt.date(2026, 12, 10)}
+            if sub != "absent":
+                prefs["sub_rate"] = sub
+            store = _FullPrefsConn(
+                prefs={"000311": prefs},
+                settings={"dca_plan_active_code": "000311"})
+            basic = pd.DataFrame(
+                {"name": ["景顺长城沪深300指数增强A"],
+                 "fund_type": ["指数型-股票"], "delisted": [False]},
+                index=pd.Index(["000311"], name="code"))
+            monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+            monkeypatch.setattr(dp, "_load_nav",
+                                lambda conn, codes: _rows_frame(_TIANTIAN_ROWS))
+            monkeypatch.setattr(dp, "_load_basic", lambda conn, codes: basic)
+            out = dp.fetch_dca_plan("dsn")
+            assert out["status"] == "up", out
+            assert out["plan"]["sub_rate"] == pytest.approx(0.0015)
+            assert out["plan"]["sub_rate_custom"] is False
+            assert out["saved_prefs"]["sub_rate"] is None
+
+    def test_config_saves_preserves_and_clears_sub_rate(self, monkeypatch):
+        """POST /config：单独传 sub_rate 落库；不传保留；显式 null 清除。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import app.dca_plan as dp
+
+        store = _FullPrefsConn(prefs={
+            "000311": {"tp": 0.3, "method": "pl_ladder_stop", "base": 7042.0,
+                       "buy_day": 10}})
+        app = FastAPI()
+        dp.register_dca_plan_route(app)
+        monkeypatch.setattr(dp.psycopg, "connect", lambda *a, **kw: store)
+        client = TestClient(app)
+
+        r = client.post("/api/funds/dca/plan/config",
+                        json={"code": "000311", "sub_rate": 0.0012})
+        assert r.status_code == 200
+        assert r.json()["sub_rate"] == pytest.approx(0.0012)
+        assert store.prefs["000311"]["sub_rate"] == pytest.approx(0.0012)
+
+        r2 = client.post("/api/funds/dca/plan/config",
+                         json={"code": "000311", "base": 8000})
+        assert r2.status_code == 200
+        assert r2.json()["sub_rate"] == pytest.approx(0.0012)
+        assert store.prefs["000311"]["base"] == pytest.approx(8000.0)
+
+        r3 = client.post("/api/funds/dca/plan/config",
+                         json={"code": "000311", "sub_rate": None})
+        assert r3.status_code == 200
+        assert r3.json()["sub_rate"] is None
+        assert store.prefs["000311"]["sub_rate"] is None
+
+    def test_config_rejects_invalid_sub_rate(self, monkeypatch):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.dca_plan import register_dca_plan_route
+
+        app = FastAPI()
+        register_dca_plan_route(app)
+        client = TestClient(app)
+        for body in ({"code": "000311", "sub_rate": True},
+                     {"code": "000311", "sub_rate": "abc"},
+                     {"code": "000311", "sub_rate": -0.001},
+                     {"code": "000311", "sub_rate": 0.2}):
+            r = client.post("/api/funds/dca/plan/config", json=body)
+            assert r.status_code == 400, (body, r.status_code)
 
 
 

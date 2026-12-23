@@ -198,22 +198,91 @@ def fee_schedules_for(name, fund_type) -> dict:
             "nom": FeeSchedule(sub_nom, tiers)}
 
 
-def build_growth(df: pd.DataFrame) -> np.ndarray:
-    """每行日增长率（小数）。优先 pct_chg；缺失/离谱时用 单位净值+分红兜底。"""
+# —— 净值口径复权链（六十轮，定投计划页专用；2026-12-23 生产库 95.7 万行实测标定）——
+_NAV_IRREG_EPS = 5e-5      # 累计分红(accum−unit)变动超过此值才算「变了」（净值 4 位小数）
+_NAV_IRREG_FRAC = 0.20     # 尾部区间里「累计分红在变」的占比 ≥ 20% → 累计净值不同尺度
+_NAV_TAIL_ROWS = 60        # 规则性只看尾部（约 3 个月）——只关心当前状态
+_NAV_SPLIT_DD = 0.08       # 相邻日净值口径比官方低这么多且再低 5pp → 份额拆分/折算
+_NAV_SPLIT_DD_GAP = 0.30   # 跨多日区间放宽：实测有两日 −8.8% 的真实下跌（2026-11-17）
+_NAV_MERGE_UP = 0.30       # 净值口径比官方高 30% 以上且再高 5pp → 份额合并/反折算
+
+
+def build_growth(df: pd.DataFrame, *, nav_based: bool = False) -> np.ndarray:
+    """每行日增长率（小数）。优先 pct_chg；缺失/离谱时用 单位净值+分红 兜底。
+
+    nav_based=True（2026-12-23 六十轮，仅定投计划页）：改以「单位净值+分红」
+    为主口径——区间总收益 = (本行单位净值 + 本行分红) ÷ 前一行单位净值 − 1，
+    链上连乘可伸缩（telescoping），任意两日之比恒等于这两日之间的真实持有
+    收益：缺行区间不再只计末一日涨跌、日增长率两位小数舍入不再累积漂移、
+    官方日增率为 0 占位（QDII 外国节假日/周更基金）也能自愈。持有市值因此
+    与「确认份额 × 最新单位净值」（天天基金口径）逐分一致。
+
+    实测标定（生产库 524 只基金）：官方日增率在非分红日 = 单位净值涨跌幅；
+    分红日 = 含分红的总收益；累计净值恒满足「单位净值 + 累计分红」的基金
+    （约 94%）本口径处处更准。例外两类，退回官方日增率：
+    - 份额拆分/折算/合并日：单位净值被整体缩放而官方日增率正常——净值口径
+      大幅背离（相邻日 < −8%，跨多日区间 < −30%，或 > +30%）；
+    - 累计净值不同尺度的基金（历史上做过拆分，东财累计净值按拆分前份额
+      计：accum ≈ r×unit + c）：Δ(accum−unit) 每个交易日都在变，「分红」是
+      假的。此类只在跨多日区间改用纯单位净值比（官方日增率只含末日）。
+    默认模式（回测链路）逐位不变。
+    """
     unit = df["unit_nav"].to_numpy(dtype=float)
     accum = df["accum_nav"].to_numpy(dtype=float)
     pct = df["pct_chg"].to_numpy(dtype=float)
 
-    div = np.zeros(len(df))
-    div[1:] = (accum[1:] - unit[1:]) - (accum[:-1] - unit[:-1])
-    div = np.maximum(div, 0.0)
+    div_raw = np.zeros(len(df))
+    div_raw[1:] = (accum[1:] - unit[1:]) - (accum[:-1] - unit[:-1])
+    div = np.maximum(div_raw, 0.0)
 
-    g_fallback = np.zeros(len(df))
+    g_total = np.zeros(len(df))
     with np.errstate(divide="ignore", invalid="ignore"):
-        g_fallback[1:] = (unit[1:] + div[1:]) / unit[:-1] - 1.0
-    g_fallback = np.nan_to_num(g_fallback, nan=0.0)
+        g_total[1:] = (unit[1:] + div[1:]) / unit[:-1] - 1.0
+    g_fallback = np.nan_to_num(g_total, nan=0.0)
 
-    g = np.where(np.isfinite(pct), pct / 100.0, g_fallback)
+    if not nav_based:
+        g = np.where(np.isfinite(pct), pct / 100.0, g_fallback)
+        g = np.where((g > 0.5) | (g < -0.5), g_fallback, g)  # 日增>50%必异常
+        return np.clip(g, -0.95, 0.5)
+
+    g_price = np.zeros(len(df))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        g_price[1:] = unit[1:] / unit[:-1] - 1.0
+    pos_ok = np.zeros(len(df), dtype=bool)
+    if len(df) > 1:
+        pos_ok[1:] = (unit[:-1] > 0) & (unit[1:] > 0)
+    ok_total = np.isfinite(g_total) & pos_ok
+    ok_price = np.isfinite(g_price) & pos_ok
+    p = np.where(np.isfinite(pct), pct / 100.0, np.nan)
+
+    # 累计净值是否同尺度：拆分日 Δ(accum−unit) 也会跳，不计入
+    split_sig = (g_price < -_NAV_SPLIT_DD) & (g_price < p - 0.05)
+    changed = (div_raw > _NAV_IRREG_EPS) & ~split_sig
+    tail = changed[-_NAV_TAIL_ROWS:]
+    irregular = len(tail) > 2 and float(tail[1:].mean()) >= _NAV_IRREG_FRAC
+
+    bd = np.zeros(len(df), dtype=int)
+    if len(df) > 1:
+        days = pd.DatetimeIndex(pd.to_datetime(df["nav_date"]))
+        if days.tz is not None:
+            days = days.tz_localize(None)
+        d64 = days.normalize().values.astype("datetime64[D]")
+        bd[1:] = np.busday_count(d64[:-1], d64[1:])
+    multi = bd > 1
+
+    if irregular:
+        g_nav, ok_nav = g_price, ok_price
+    else:
+        g_nav, ok_nav = g_total, ok_total
+    floor = np.where(bd <= 1, -_NAV_SPLIT_DD, -_NAV_SPLIT_DD_GAP)
+    share_change = (ok_nav
+                    & (((g_nav < floor) & (g_nav < p - 0.05))
+                       | ((g_nav > _NAV_MERGE_UP) & (g_nav > p + 0.05))))
+    use_nav = ok_nav & ~share_change
+    if irregular:
+        use_nav &= multi
+
+    g = np.where(use_nav, g_nav, np.where(np.isfinite(p), p, g_fallback))
     g = np.where((g > 0.5) | (g < -0.5), g_fallback, g)  # 日增>50%必异常
     return np.clip(g, -0.95, 0.5)
 
@@ -786,8 +855,11 @@ def simulate(dates: pd.DatetimeIndex, adj: np.ndarray,
                           )[take_profit]
 
 
-def prep_window(df: pd.DataFrame, start: pd.Timestamp | None):
-    """窗口切片 + 复权净值链，返回 (dates, adj)；数据不足返回 None。"""
+def prep_window(df: pd.DataFrame, start: pd.Timestamp | None, *,
+                nav_based: bool = False):
+    """窗口切片 + 复权净值链，返回 (dates, adj)；数据不足返回 None。
+
+    nav_based=True 走净值口径链（build_growth 说明，仅定投计划页）。"""
     d = df["nav_date"]
     if start is not None:
         df = df[d >= start]
@@ -795,7 +867,7 @@ def prep_window(df: pd.DataFrame, start: pd.Timestamp | None):
         return None
     df = df.reset_index(drop=True)
     dates = pd.DatetimeIndex(pd.to_datetime(df["nav_date"]))
-    return dates, np.cumprod(1.0 + build_growth(df))
+    return dates, np.cumprod(1.0 + build_growth(df, nav_based=nav_based))
 
 
 COLS_FULL = ["start", "end", "months", "rounds", "invested", "final_value",

@@ -6,7 +6,12 @@
 - **窗口用基金全史**：回撤加码档的「历史最高（含当日）」峰值必须含计划
   起始之前——用户语义是「距这只基金的历史高点回撤多少」，不是「距计划
   开始后高点」；买入门控 not_before=计划起始日保证起始日之前不买入；
-- 费率口径 disc（A 类申购一折，三方平台实际成交口径）；
+- 费率口径 disc（A 类申购一折，三方平台实际成交口径）；可按基金配置
+  实际申购费率（fund_dca_plan_prefs.sub_rate，六十轮：000311 名义 1.20%
+  × 一折 = 0.12%，类型近似 1.5% 会多扣约 2 元）；
+- 复权链走净值口径（六十轮 build_growth nav_based）：持有市值 = 申购净额
+  ÷ 成交日单位净值 × 最新单位净值，与天天基金「确认份额 × 最新净值」
+  同式——缺行区间不再只计末一日涨跌，日增长率两位小数舍入不再累积；
 - 本月未到扣款日/最新净值日早于 buy_day → pending_buy 预告：按最新净值
   的回撤预估倍数与金额，**以扣款日实际回撤为准**（倍数只对回撤/浮盈亏
   梯度方式可预估，等额/等份额恒 1×）；
@@ -33,6 +38,7 @@ from . import config, dca_store, settings_store, tp_compare
 from .dca_api import _parse_method, _parse_tp, _safe
 from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
                            TP_THRESHOLDS,
+                           FeeSchedule,
                            _load_basic, _load_nav, _load_scale,
                            fee_schedules_for, prep_window, run_backtest_tp,
                            simulate)
@@ -43,7 +49,7 @@ _DEFAULT_PLAN_METHOD = "dd_ladder"
 _DEFAULT_PLAN_BASE = 1000.0
 _DEFAULT_PLAN_DAY = 10
 _DEFAULT_PLAN_START = "2026-12-02"
-_ACTIVE_CODE_KEY = "dca_plan_active_code"
+_ACTIVE_CODE_KEY = settings_store.KEY_DCA_PLAN_ACTIVE_CODE
 
 # 手动删除的买入期次（2026-12-02 三十七轮）：「这一期没买」的事实标记，
 # 与方式/止盈线无关（没买就是没买）；计划重放时跳过该期并消耗当月。
@@ -95,7 +101,7 @@ def _load_prefs(conn, code: str) -> dict | None:
     """读取该基金已保存的计划偏好（无记录 None；兼容单列旧桩）。"""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT tp, method, base, buy_day, start_date, target "
+            "SELECT tp, method, base, buy_day, start_date, target, sub_rate "
             "FROM fund_dca_plan_prefs WHERE code = %s",
             (code,))
         row = cur.fetchone()
@@ -110,8 +116,11 @@ def _load_prefs(conn, code: str) -> dict | None:
     start_v = (start_raw.isoformat() if hasattr(start_raw, "isoformat")
                else (str(start_raw)[:10] if start_raw else None))
     target_v = float(row[5]) if len(row) > 5 and row[5] is not None else None
+    sub_v = (float(row[6])
+             if len(row) > 6 and row[6] is not None else None)
     return {"tp": tp_v, "method": method_v, "base": base_v,
-            "buy_day": day_v, "start": start_v, "target": target_v}
+            "buy_day": day_v, "start": start_v, "target": target_v,
+            "sub_rate": sub_v}
 
 
 def _load_active_code(conn) -> str:
@@ -164,6 +173,8 @@ ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS start_date DATE;
 -- 五十七轮：期望月投钉住值（用户显式固定，显示优先于 基础×倍数 派生——
 -- 倍数会随止盈轮次完成/回测参考刷新而漂移，钉住后期望月投不再变化）
 ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS target DOUBLE PRECISION;
+-- 六十轮：实际申购费率（小数；NULL=未配置，沿用类型近似——A 类名义费率一折）
+ALTER TABLE fund_dca_plan_prefs ADD COLUMN IF NOT EXISTS sub_rate DOUBLE PRECISION;
 """
 
 # 历史模拟参考行（三十七轮补「止盈轮均月投入」）：轮次表该基金同方法同
@@ -207,7 +218,7 @@ def _mult_of(method: str, dd: float | None):
 def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
                method: str, tp: float, base: float, buy_day: int,
                start: str, skip_buy_dates=None,
-               manual_buys=None) -> dict:
+               manual_buys=None, sub_rate: float | None = None) -> dict:
     """从净值帧构建定投计划状态（端点与单测共用的纯计算层）。
 
     nav 需含 code/nav_date/unit_nav/accum_nav/pct_chg（_load_nav 输出）；
@@ -215,11 +226,21 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
     （ISO 串集合，2026-12-02 三十七轮——该期不买入且消耗当月）；
     manual_buys 为手动添加的买入记录列表 [{"id", "date", "amount"}]
     （2026-12-03 三十九轮——一律纳入重放、替代当月自动扣款；晚于最新
-    净值日的记录标 pending=True 暂不折份额、待净值入库后自动生效）。
+    净值日的记录标 pending=True 暂不折份额、待净值入库后自动生效）；
+    sub_rate 为用户配置的实际申购费率（小数，2026-12-23 六十轮——None
+    沿用类型近似：A 类名义费率一折；0 是合法的显式配置）。
+
+    复权链走净值口径（六十轮 prep_window nav_based）：持有市值 =
+    申购净额 ÷ 成交日单位净值 × 最新单位净值，与天天基金「确认份额 ×
+    最新净值」同式（回测页仍用日增长率连乘，不动）。
     返回见 fetch_dca_plan docstring。
     """
-    dates, adj = prep_window(nav, None)
+    dates, adj = prep_window(nav, None, nav_based=True)
     fee = fee_schedules_for(name, fund_type)[_PLAN_FEE]
+    sub_rate_custom = sub_rate is not None
+    if sub_rate_custom:
+        fee = FeeSchedule(sub_rate=float(sub_rate),
+                          redeem_tiers=fee.redeem_tiers)
     start_ts = pd.Timestamp(start)
     skip_set = ({pd.Timestamp(d).date() for d in skip_buy_dates}
                 if skip_buy_dates else None)
@@ -283,14 +304,14 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
         cur_value = (round(market_value, 2)
                      if market_value is not None else 0.0)
         if cur_invested > 0 and cur_value:
-            cur_pr = round(cur_value / cur_invested - 1.0, 4)
+            cur_pr = round(cur_value / cur_invested - 1.0, 6)
     elif res["rounds"] == 0 and confirmed_buys:
         # 从未止盈：整段就是一个进行中轮次——期末持仓市值即当前市值
         negs = [-a for _, a in res["flows"] if a < 0]
         cur_invested = round(sum(negs), 2)
         cur_value = (round(market_value, 2)
                      if market_value is not None else 0.0)
-        cur_pr = (round(cur_value / cur_invested - 1.0, 4)
+        cur_pr = (round(cur_value / cur_invested - 1.0, 6)
                   if cur_invested > 0 and cur_value else None)
 
     # —— 本月扣款预告（活动月尚未买入、未被删除、且无手动记录时）——
@@ -369,14 +390,17 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
                    "end": str(end_date.date())},
         "nav_info": nav_info,
         "plan": {"method": method, "tp": tp, "base": base,
-                 "buy_day": buy_day, "start": start, "fee": _PLAN_FEE},
+                 "buy_day": buy_day, "start": start, "fee": _PLAN_FEE,
+                 # 生效申购费率（小数）与是否用户自定义（六十轮）
+                 "sub_rate": fee.sub_rate,
+                 "sub_rate_custom": sub_rate_custom},
         "state": {"rounds": res["rounds"],
                   "round_start": (str(pd.Timestamp(res["round_start"]).date())
                                   if res.get("round_start") is not None
                                   else None),
                   "invested": cur_invested, "value": cur_value,
                   "profit_rate": cur_pr,
-                  "tp_gap": (round(tp - cur_pr, 4)
+                  "tp_gap": (round(tp - cur_pr, 6)
                              if cur_pr is not None else None),
                   "last_tp": res["last_tp"],
                   "realized": res["realized"],
@@ -477,7 +501,10 @@ def fetch_dca_plan(dsn: str, code: str | None = None, *,
         out = build_plan(nav, row["name"], row["fund_type"],
                          method=eff_method, tp=eff_tp, base=eff_base,
                          buy_day=eff_day, start=eff_start,
-                         skip_buy_dates=deleted, manual_buys=manual)
+                         skip_buy_dates=deleted, manual_buys=manual,
+                         sub_rate=(prefs["sub_rate"]
+                                   if prefs and prefs.get("sub_rate")
+                                   is not None else None))
         out["status"] = "up"
         out["deleted_buys"] = deleted
         out["manual_buys"] = manual
@@ -803,9 +830,10 @@ def register_dca_plan_route(app):
     @app.post("/api/funds/dca/plan/config")
     def post_plan_config(body: dict):
         """持久化某只基金的定投计划配置并可选设为默认激活基金（四十~四十一轮）：
-        body {code, tp?, method?, base?, buy_day?, start?, set_active?}——
-        支持局部更新（未传字段保留库内原值），set_active=True 时校验基金
-        存在并写入 app_settings['dca_plan_active_code']。"""
+        body {code, tp?, method?, base?, buy_day?, start?, sub_rate?, set_active?}
+        ——支持局部更新（未传字段保留库内原值），set_active=True 时校验基金
+        存在并写入 app_settings['dca_plan_active_code']。sub_rate 为实际
+        申购费率（小数 0~0.05，六十轮）：未传不动、显式 null 清除。"""
         body = body or {}
         code = str(body.get("code") or "").strip()
         if not re.fullmatch(r"\d{6}", code):
@@ -894,10 +922,33 @@ def register_dca_plan_route(app):
                                     detail="target 须在 100~1000000 之间")
             target_val = round(tg_num, 2)
 
+        # 实际申购费率（六十轮）：未传=不动；数值=落库（0 合法，上限 5%）；
+        # 显式 null=清除（回到类型近似）
+        sub_rate_val = None
+        clear_sub_rate = False
+        if "sub_rate" in body and body.get("sub_rate") is not None:
+            raw_sr = body.get("sub_rate")
+            if isinstance(raw_sr, bool):
+                raise HTTPException(status_code=400,
+                                    detail="sub_rate 须在 0~0.05 之间")
+            try:
+                sr_num = float(raw_sr)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400,
+                                    detail="sub_rate 须在 0~0.05 之间")
+            if not math.isfinite(sr_num) or sr_num < 0.0 or sr_num > 0.05:
+                raise HTTPException(status_code=400,
+                                    detail="sub_rate 须在 0~0.05 之间")
+            sub_rate_val = round(sr_num, 6)
+        elif "sub_rate" in body:
+            clear_sub_rate = True
+
         set_active = bool(body.get("set_active"))
-        has_pref_field = any(v is not None for v in (
-            tp_val, method_val, base_val, buy_day_val, start_val, target_val))
-        if not has_pref_field and not set_active:
+        pref_vals = (tp_val, method_val, base_val, buy_day_val, start_val,
+                     target_val)
+        has_pref_field = any(v is not None for v in pref_vals)
+        if (not has_pref_field and not clear_sub_rate
+                and sub_rate_val is None and not set_active):
             raise HTTPException(status_code=400, detail="至少须提供一个配置项")
 
         try:
@@ -911,13 +962,13 @@ def register_dca_plan_route(app):
                             raise HTTPException(
                                 status_code=400,
                                 detail=f"未找到基金 {code}")
-                if has_pref_field:
+                if has_pref_field or sub_rate_val is not None:
                     with conn.cursor() as cur:
                         cur.execute(
                             "INSERT INTO fund_dca_plan_prefs "
                             "(code, tp, method, base, buy_day, start_date, "
-                            "target, updated_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, %s, now()) "
+                            "target, sub_rate, updated_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now()) "
                             "ON CONFLICT (code) DO UPDATE SET "
                             "tp = COALESCE(EXCLUDED.tp, fund_dca_plan_prefs.tp), "
                             "method = COALESCE(EXCLUDED.method, "
@@ -930,9 +981,18 @@ def register_dca_plan_route(app):
                             "fund_dca_plan_prefs.start_date), "
                             "target = COALESCE(EXCLUDED.target, "
                             "fund_dca_plan_prefs.target), "
+                            "sub_rate = COALESCE(EXCLUDED.sub_rate, "
+                            "fund_dca_plan_prefs.sub_rate), "
                             "updated_at = now()",
                             (code, tp_val, method_val, base_val,
-                             buy_day_val, start_val, target_val))
+                             buy_day_val, start_val, target_val,
+                             sub_rate_val))
+                if clear_sub_rate:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE fund_dca_plan_prefs SET sub_rate = NULL, "
+                            "updated_at = now() WHERE code = %s",
+                            (code,))
                 if set_active:
                     settings_store.ensure_settings_schema(conn)
                     settings_store.set_setting(conn, _ACTIVE_CODE_KEY, code)
@@ -945,8 +1005,11 @@ def register_dca_plan_route(app):
             return {"status": "down", "detail": str(exc)}
         out = {"status": "up", "code": code,
                "tp": saved.get("tp") if saved.get("tp") is not None else tp_val}
-        if set_active or any(saved.get(k) is not None for k in (
-                "method", "base", "buy_day", "start", "target")):
+        if (set_active
+                or any(saved.get(k) is not None for k in (
+                    "method", "base", "buy_day", "start", "target"))
+                or saved.get("sub_rate") is not None
+                or "sub_rate" in body):
             out.update({
                 "active_code": active_code,
                 "method": saved.get("method"),
@@ -954,6 +1017,7 @@ def register_dca_plan_route(app):
                 "buy_day": saved.get("buy_day"),
                 "start": saved.get("start"),
                 "target": saved.get("target"),
+                "sub_rate": saved.get("sub_rate"),
             })
         return out
 

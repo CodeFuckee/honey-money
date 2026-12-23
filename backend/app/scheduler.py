@@ -746,6 +746,26 @@ async def _run_index_job(dsn: str, proxy_pool_url: str, task: dict, *,
     return summary
 
 
+async def _backfill_plan_funds_safe(client, store, dsn: str) -> dict:
+    """日更净值任务末尾的计划基金全史回补（六十轮）：失败只回报，不抛。
+
+    独立连接——快照连接已随 with 块提交关闭，回补的回滚碰不到快照簿记；
+    外层再兜一层 try：回补对象的查询/连接失败也只记入 failures，
+    绝不拖垮已成功的快照任务。结果并入任务结果的 backfill 字段。
+    """
+    from .crawler.fund import backfill_plan_funds
+    backfill = {"total": 0, "ok": 0, "failed": 0, "inserted_rows": 0,
+                "failures": []}
+    try:
+        with psycopg.connect(dsn) as conn:
+            codes = store.plan_fund_codes(conn)
+            return await backfill_plan_funds(client, store, conn, codes)
+    except Exception as exc:
+        print(f"[fund] 计划基金回补失败（不影响快照）: {exc}")
+        backfill["failures"] = [f"{type(exc).__name__}: {exc}"[:80]]
+        return backfill
+
+
 def build_crawl_executor(dsn: str, proxy_pool_url: str):
     """生产执行体：拉清单 → CrawlRunner 增量/全量爬取，返回结果摘要。
 
@@ -817,10 +837,15 @@ def build_crawl_executor(dsn: str, proxy_pool_url: str):
                         trigger=task.get("_trigger", "manual"),
                         progress=progress,
                         on_batch=lambda _done: conn.commit())
+                # 六十轮：计划基金全史回补——快照只落最新一行，漏抓即永久
+                # 缺行；逐只重拉补齐（幂等）。纵深防御见 _backfill_plan_funds_safe
+                summary["backfill"] = await _backfill_plan_funds_safe(
+                    client, store, dsn)
                 return {"total": summary["total"], "ok": summary["ok"],
                         "failed": summary["failed"], "bars": summary["bars"],
                         "failures": summary["failures"][:50],
                         "aborted": False, "stopped": summary["stopped"],
+                        "backfill": summary["backfill"],
                         "error": False}
             stocks = await client.fetch_stock_list()
             with psycopg.connect(dsn) as conn:

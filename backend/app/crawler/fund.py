@@ -366,3 +366,42 @@ async def crawl_nav_snapshot(client, store, conn, *, mode, source,
     return {"total": ok, "ok": ok, "failed": 0, "bars": bars,
             "failures": [], "aborted": False, "stopped": False,
             "elapsed_sec": round(time.perf_counter() - started, 1)}
+
+
+async def backfill_plan_funds(client, store, conn, codes, *,
+                              log=print) -> dict:
+    """定投计划基金全史回补（六十轮，日更净值任务末尾调用）。
+
+    快照增量只落「最新已披露」那一行：某只基金当日漏抓即永久缺行
+    （2026-12-23 实测：全市场约两成基金缺 12-21 行），计划页复权链跨
+    缺行区间失真。这里对计划涉及的基金逐只重拉全史（单请求、upsert
+    幂等：已存在的行只是被最新值覆盖）补齐。
+
+    按只隔离：抓取/落库任一失败只回滚该只并记入 failures，继续下一只，
+    不向上抛（调用方已在快照成功之后，不得被回补拖垮）。
+    inserted_rows = 回补前后 fund_nav 行数之差（真正新入库的行）。
+    """
+    total = ok = failed = inserted = 0
+    failures: list[str] = []
+    for code in codes:
+        total += 1
+        try:
+            before = store.fund_nav_rowcount(conn, code)
+            bars = await client.fetch_daily_bars(0, code)
+            store.upsert_fund_navs(conn, code, bars.rows,
+                                   source=bars.source or "fund_em")
+            conn.commit()
+            inserted += max(store.fund_nav_rowcount(conn, code) - before, 0)
+            ok += 1
+        except Exception as exc:
+            failed += 1
+            failures.append(f"{code}: {type(exc).__name__}: {exc}"[:80])
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+    if log:
+        log(f"[fund] 计划基金回补：成 {ok} / 败 {failed}，补入 {inserted} 行"
+            + (f"（{failures[0]}）" if failures else ""))
+    return {"total": total, "ok": ok, "failed": failed,
+            "inserted_rows": inserted, "failures": failures}
