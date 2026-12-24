@@ -1687,6 +1687,14 @@ function tpTableRows(wk) {
 const tpIsBest = (wk, key) =>
   !!tpCompare.value.body
   && (tpCompare.value.body.windows[wk].best || []).includes(key)
+// 六十一轮（版式重排，纯展示）：对比表行样式——「最优」行淡绿底；当前净值图
+// 所选行（窗口与策略同时匹配才高亮，另一窗口的同名策略行不亮）蓝底 + 左侧
+// 色条，让「点表行 → 下图切换」的联动一眼可见。tpChartWk/tpChartKey 声明在
+// 下方，此处只在渲染时取值，无初始化顺序问题
+const tpRowClass = (wk, data) => [
+  tpIsBest(wk, data.key) ? 'ps-row-best' : '',
+  wk === tpChartWk.value && data.key === tpChartKey.value ? 'ps-row-active' : '',
+].filter(Boolean).join(' ')
 const tpBestLabels = wk => {
   const b = tpCompare.value.body
   if (!b) return ''
@@ -2280,6 +2288,10 @@ const dcaTargetSourceLabel = computed(() => ({
   plan: '已完成止盈轮次', history: '历史回测（同策略全史）',
   default: '默认',
 }[dcaTargetMult.value.source]))
+// 六十一轮：参数条里的倍数来源短标签（设置弹窗仍用上面的完整标签）
+const dcaTargetSourceShort = computed(() => ({
+  plan: '已完成止盈轮次', history: '历史回测', default: '默认',
+}[dcaTargetMult.value.source]))
 const dcaTargetBaseCalc = computed(() => {
   // 五十轮：仅作「≈基础 X 元」提示的显示值，不再回写基础金额——反推已在
   // dcaPlanTarget setter（用户输入时）一次性完成，回写链路整体移除以杜绝
@@ -2290,6 +2302,15 @@ const dcaTargetBaseCalc = computed(() => {
   return Math.max(100, Math.min(1000000, Math.round(t / mult)))
 })
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
+// 六十一轮（版式重排，纯展示）：当前浮盈距止盈线的进度条——浮盈 ÷ 止盈线，
+// 钳制 0~100%（0% = 刚回本、100% = 触达止盈线；浮亏时恒 0）。只把既有两个
+// 数字画成刻度，不引入任何新口径；无持仓或止盈线无效时不渲染
+const dcaTpProgress = computed(() => {
+  const s = dcaPlan.value.body?.state
+  const tp = Number(dcaPlanTp.value)
+  if (!s || s.profit_rate == null || !(tp > 0)) return null
+  return Math.max(0, Math.min(100, (s.profit_rate / tp) * 100))
+})
 
 // 净值走势弹窗（2026-12-03 四十三轮：复用基金详情页 ECharts 双线口径并
 // 叠加回测复权净值第三线——分红再投资口径，从全史首日起链乘归一，与
@@ -5527,303 +5548,483 @@ watch(
           </template>
 
           <!-- ===== 定投计划（个人指导页，2026-12-02 三十五轮：按引擎原规则
-               重放「起始日 + 每月 buy_day 号」计划，回撤峰值含计划前全史） ===== -->
+               重放「起始日 + 每月 buy_day 号」计划，回撤峰值含计划前全史）
+               六十一轮（2026-12-24）版式重排：四层分区——①页头（标题+计划摘要+页级
+               操作）②计划参数条（基础金额/期望月投/止盈点，改动即落库）③计划实况
+               （本期行动·当前这一轮·买入记录·止盈记录·规则口径）④历史参考（历史
+               模拟参考·止盈策略对比）。只动版式：数据、口径、交互与 E2E 钩子
+               （.card / .dc-grid / .dc-item / .dc-value / p.note / data-*）全保留；
+               三个弹窗移到页根（计划 loading/down 时「设置计划」「净值走势」仍可用）
+               ===== -->
           <template v-else-if="activeNav === 'dcaPlan'">
-            <div class="toolbar">
-              <div>
-                <h2 class="h1">我的定投计划<span class="dc-hint" style="margin-left: 8px">{{ dcaPlan.body?.fund ? `${dcaPlan.body.fund.code} ${dcaPlan.body.fund.name}` : dcaPlanCode }} · {{ dcaModeLabelOf(dcaPlanMethod) }} · 每月 {{ dcaPlanDay }} 号 · {{ dcaPlanStart }} 起投</span></h2>
-                <p class="sub">按基金全史净值用引擎原规则重放这份计划：每期金额 = 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）· 浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮 · 费率口径 A 类申购一折 · 可点「设置计划」切换定投基金并保存完整计划参数（均自动落库记住）· 净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</p>
+            <div class="dca-plan-page">
+              <!-- ① 页头：标题 + 计划摘要 + 页级操作 -->
+              <div class="toolbar ps-head">
+                <h2 class="h1">我的定投计划<span class="ps-summary">{{ dcaPlan.body?.fund ? `${dcaPlan.body.fund.code} ${dcaPlan.body.fund.name}` : dcaPlanCode }} · {{ dcaModeLabelOf(dcaPlanMethod) }} · 每月 {{ dcaPlanDay }} 号 · {{ dcaPlanStart }} 起投</span></h2>
+                <div class="toolbar-right">
+                  <button class="btn" title="查看当前定投基金的净值历史走势（单位/累计/回测复权三线）"
+                    @click="openDcaNavChart">净值走势</button>
+                  <button class="btn" :disabled="dcaPlanBtRunning"
+                    :title="`立即重跑 ${dcaPlanCode} 的 ${dcaModeLabelOf(dcaPlanMethod)} · 止盈 ${pct0(dcaPlanTp)} 全史回测并落库（秒级），排行/对比/参考随之刷新`"
+                    @click="runDcaPlanBacktest">{{ dcaPlanBtRunning ? '回测运行中…' : '运行回测' }}</button>
+                  <button class="btn btn-primary" title="切换定投基金并保存方式、止盈点、基础金额、扣款日与起始日"
+                    @click="openDcaPlanConfig">设置计划</button>
+                </div>
               </div>
-              <div class="toolbar-right">
-                <button class="src-seg-btn" title="查看当前定投基金的净值历史走势（单位/累计/回测复权三线）"
-                  @click="openDcaNavChart">净值走势</button>
-                <button class="src-seg-btn" title="切换定投基金并保存方式、止盈点、基础金额、扣款日与起始日"
-                  @click="openDcaPlanConfig">设置计划</button>
-                <span class="age-wrap" title="当前轮持仓浮盈率达到该止盈点时全仓止盈并开启新一轮（自动落库保存，下次打开仍记住）">
-                  <span class="age-suffix">止盈点</span>
-                  <select id="dca-plan-tp" aria-label="止盈点" class="plan-tp-select"
-                    :value="dcaPlanTp" :disabled="dcaPlanTpSaving"
-                    @change="onChangeDcaPlanTp">
-                    <option v-for="t in DCA_TP_OPTIONS" :key="t" :value="t">{{ Math.round(t * 100) }}%</option>
-                  </select>
-                </span>
-                  <span class="age-wrap" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">
-                  <span class="age-suffix">期望月投</span>
-                  <input id="dca-plan-target" type="number" min="100"
-                    max="1000000" v-model.number="dcaPlanTarget"
-                    aria-label="期望月投" class="manual-input"
-                    style="width: 90px" @focus="e => e.target.select()"
-                    :title="dcaTargetMult.source === 'plan'
+
+              <!-- ② 计划参数条（页头速调：改动即防抖落库；计划 loading/down 时也可调） -->
+              <div class="card ps-params" data-plan-params>
+                <div class="ps-param">
+                  <label class="ps-param-label" for="dca-plan-base">每期基础金额</label>
+                  <div class="ps-param-row">
+                    <InputNumber v-model="dcaPlanBase" :min="100" :max="1000000"
+                      :useGrouping="false" size="small" inputId="dca-plan-base"
+                      aria-label="每期基础金额" />
+                    <span class="ps-unit">元</span>
+                  </div>
+                  <div class="ps-param-desc" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">实际扣款 = 基础 × 当日倍数 · 100~1,000,000</div>
+                </div>
+                <div class="ps-param">
+                  <label class="ps-param-label" for="dca-plan-target">期望月投</label>
+                  <div class="ps-param-row">
+                    <input id="dca-plan-target" type="number" min="100"
+                      max="1000000" v-model.number="dcaPlanTarget"
+                      aria-label="期望月投" class="manual-input ps-input"
+                      @focus="e => e.target.select()"
+                      :title="dcaTargetMult.source === 'plan'
                       ? `期望每月平均实际扣款金额：按已完成止盈轮次轮均倍数 ${dcaTargetMult.mult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaTargetMult.mult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
                       : dcaTargetMult.source === 'history'
                       ? `期望每月平均实际扣款金额：按历史回测（同策略全史）止盈轮均月投入倍数 ${dcaTargetMult.mult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaTargetMult.mult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
                       : '按默认 1.0× 处理（无任何轮次历史）'" />
-                  <span class="age-suffix">元</span>
-                  <span class="age-suffix" v-if="dcaPlanRoundStats"
-                    title="期望月投 ÷ 止盈轮均月投入倍数 = 反推的基础金额">≈基础 {{ fmt(dcaTargetBaseCalc) }} 元</span>
-                  <span class="age-suffix">每期基础金额</span>
-                  <InputNumber v-model="dcaPlanBase" :min="100" :max="1000000"
-                    :useGrouping="false" size="small" inputClass="age-input"
-                    inputId="dca-plan-base" aria-label="每期基础金额" />
-                  <span class="age-suffix">元</span>
-                </span>
-                <button class="src-seg-btn" :disabled="dcaPlanBtRunning"
-                  :title="`立即重跑 ${dcaPlanCode} 的 ${dcaModeLabelOf(dcaPlanMethod)} · 止盈 ${pct0(dcaPlanTp)} 全史回测并落库（秒级），排行/对比/参考随之刷新`"
-                  @click="runDcaPlanBacktest">
-                  {{ dcaPlanBtRunning ? '回测运行中…' : '运行回测' }}
-                </button>
-              </div>
-            </div>
-            <p class="note" v-if="dcaPlanBtNote" style="margin: 8px 0 0"
-              :style="dcaPlanBtOk ? 'color: #0e8345' : 'color: #da1e28'">{{ dcaPlanBtNote }}</p>
-
-            <div class="card" v-if="dcaPlan.status === 'loading'"
-              style="padding: 28px 16px; text-align: center">
-              <p class="note" style="margin: 0">正在加载计划状态…</p>
-            </div>
-            <div class="card" v-else-if="dcaPlan.status === 'down'"
-              style="padding: 28px 16px">
-              <p class="note" style="margin: 0">{{ dcaPlan.detail || '数据不可用' }} · 点击「重新检测」或稍后重试</p>
-            </div>
-            <template v-else-if="dcaPlan.body && dcaPlan.body.status === 'up'">
-              <!-- 下期行动 -->
-              <div class="card" style="padding: 16px 18px; margin: 12px 0">
-                <div v-if="dcaPlan.body.pending_buy" class="dc-grid" style="grid-template-columns: repeat(4, 1fr)">
-                  <div class="dc-item">
-                    <div class="dc-label">下期扣款日<span class="dc-hint">每月 {{ dcaPlanDay }} 号，遇非交易日顺延至下一净值日</span></div>
-                    <div class="dc-value mono">{{ dcaPlan.body.next_buy_date }}</div>
+                    <span class="ps-unit">元</span>
+                    <span class="ps-param-eq" v-if="dcaPlanRoundStats"
+                      title="期望月投 ÷ 止盈轮均月投入倍数 = 反推的基础金额">≈基础 {{ fmt(dcaTargetBaseCalc) }} 元</span>
                   </div>
-                  <div class="dc-item">
-                    <div class="dc-label" :title="`按最新净值（${dcaPlan.body.pending_buy.nav_date}）距全史高点回撤 ${pct1(dcaPlan.body.pending_buy.drawdown)} 预估——以扣款日实际回撤为准`">本期预估金额<span class="dc-hint">待扣款</span></div>
-                    <div class="dc-value" style="color: #0f62fe">{{ dcaPlan.body.pending_buy.amount != null ? fmt(Math.round(dcaPlan.body.pending_buy.amount)) + ' 元' : dcaPlanMultText(dcaPlan.body.pending_buy.mult) }}</div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label">预估倍数<span class="dc-hint">{{ dcaPlan.body.pending_buy.nav_date }} 净值 {{ dcaPlan.body.pending_buy.nav }} · 回撤 {{ pct1(dcaPlan.body.pending_buy.drawdown) }}</span></div>
-                    <div class="dc-value">{{ dcaPlanMultText(dcaPlan.body.pending_buy.mult) }}</div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label" :title="`最新净值 ${dcaPlan.body.pending_buy.nav}（${dcaPlan.body.pending_buy.nav_date}）距全史最高点的回撤`">当前回撤<span class="dc-hint">全史</span></div>
-                    <div class="dc-value">{{ pct1(dcaPlan.body.pending_buy.drawdown) }}</div>
-                  </div>
+                  <div class="ps-param-desc">按止盈轮均月投入倍数 {{ dcaTargetMult.mult.toFixed(2) }}× 反推 · 取自{{ dcaTargetSourceShort }}</div>
                 </div>
-                <div v-else class="dc-grid" style="grid-template-columns: repeat(3, 1fr)">
-                  <div class="dc-item">
-                    <div class="dc-label">下期扣款日<span class="dc-hint">每月 {{ dcaPlanDay }} 号</span></div>
-                    <div class="dc-value mono">{{ dcaPlan.body.next_buy_date }}</div>
+                <div class="ps-param">
+                  <label class="ps-param-label" for="dca-plan-tp">止盈点</label>
+                  <div class="ps-param-row">
+                    <select id="dca-plan-tp" aria-label="止盈点" class="plan-tp-select ps-input"
+                      :value="dcaPlanTp" :disabled="dcaPlanTpSaving"
+                      @change="onChangeDcaPlanTp">
+                      <option v-for="t in DCA_TP_OPTIONS" :key="t" :value="t">{{ Math.round(t * 100) }}%</option>
+                    </select>
                   </div>
-                  <div class="dc-item">
-                    <div class="dc-label">本期扣款<span class="dc-hint">本月 {{ dcaPlanDay }} 号已按当时回撤档位执行</span></div>
-                    <div class="dc-value" style="color: #0f62fe">已完成 ✓</div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label">止盈提醒<span class="dc-hint">任一净值日浮盈达 {{ pct0(dcaPlanTp) }} 即全仓止盈</span></div>
-                    <div class="dc-value">关注浮盈 {{ pct1(dcaPlan.body.state.profit_rate) }}</div>
-                  </div>
+                  <div class="ps-param-desc" title="当前轮持仓浮盈率达到该止盈点时全仓止盈并开启新一轮（自动落库保存，下次打开仍记住）">浮盈达线当日全仓止盈，下个扣款日重开一轮</div>
                 </div>
-                <p class="note" style="margin: 10px 0 0">行动指引：每个扣款日（{{ dcaPlanDay }} 号，遇非交易日为下一净值日）打开本页看「本期预估金额」按档位扣款；浮盈触及 {{ pct0(dcaPlanTp) }} 的当日（15:00 前）全部赎回，下个扣款日重新开始一轮。历史回测为统计参考，不构成操作建议。</p>
+                <div class="ps-params-meta">净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</div>
               </div>
 
-              <!-- 净值与回测/回撤锚点（四十二轮） -->
-              <div class="card" data-nav-info style="padding: 14px 18px; margin: 12px 0"
-                v-if="dcaPlan.body.nav_info">
-                <div class="dc-grid" style="grid-template-columns: repeat(4, 1fr)">
-                  <div class="dc-item" title="基金最新披露的单位净值（与基金 APP 展示一致）及披露日期">
-                    <div class="dc-label">最新单位净值<span class="dc-hint mono">{{ dcaPlan.body.nav_info.date }}</span></div>
-                    <div class="dc-value mono">{{ dcaPlan.body.nav_info.unit_nav != null ? dcaPlan.body.nav_info.unit_nav.toFixed(4) : '—' }}</div>
-                    <div class="dc-label" style="font-weight: 400">累计净值 <span class="mono">{{ dcaPlan.body.nav_info.accum_nav != null ? dcaPlan.body.nav_info.accum_nav.toFixed(4) : '—' }}</span></div>
+              <!-- 操作反馈（保存/回测/增删记录共用一条；role=status 供读屏播报） -->
+              <p class="note ps-status" :class="dcaPlanBtOk ? 'ok' : 'err'" v-if="dcaPlanBtNote"
+                role="status">{{ dcaPlanBtNote }}</p>
+
+              <div class="card ps-state" v-if="dcaPlan.status === 'loading'">
+                <p class="note">正在加载计划状态…</p>
+              </div>
+              <div class="card ps-state" v-else-if="dcaPlan.status === 'down'">
+                <p class="note">{{ dcaPlan.detail || '数据不可用' }} · 点击「重新检测」或稍后重试</p>
+              </div>
+              <template v-else-if="dcaPlan.body && dcaPlan.body.status === 'up'">
+                <!-- ③ 计划实况：这份计划自己的进度与记录 -->
+                <section class="ps-zone" data-plan-zone="live">
+                  <div class="ps-zone-head">
+                    <h3 class="ps-zone-title">计划实况</h3>
+                    <span class="ps-zone-desc">按引擎原规则重放「起始日 + 每月 {{ dcaPlanDay }} 号」这份计划</span>
                   </div>
-                  <div class="dc-item" title="计划重放使用的复权净值（净值口径链：单位净值+分红，任意两日之比即真实持有收益；与回测页的日增长率连乘链有千分位级差异）；复权因子 = 复权净值 ÷ 单位净值">
-                    <div class="dc-label">回测复权净值<span class="dc-hint mono">{{ dcaPlan.body.nav_info.date }}</span></div>
-                    <div class="dc-value mono" style="color: #0f62fe">{{ dcaPlan.body.nav_info.adj_nav != null ? dcaPlan.body.nav_info.adj_nav.toFixed(4) : '—' }}</div>
-                    <div class="dc-label" style="font-weight: 400">复权因子 <span class="mono">{{ dcaPlan.body.nav_info.adj_factor != null ? dcaPlan.body.nav_info.adj_factor.toFixed(4) + '×' : '—' }}</span></div>
+
+                  <!-- 本期行动 -->
+                  <section class="card ps-card" data-plan-action>
+                    <header class="ps-card-head">
+                      <h3 class="ps-card-title">本期行动</h3>
+                    </header>
+                    <div class="ps-card-body">
+                      <div class="dc-grid ps-cells ps-cells-4" v-if="dcaPlan.body.pending_buy">
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">下期扣款日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.next_buy_date }}</div>
+                          <div class="ps-hint">每月 {{ dcaPlanDay }} 号，遇非交易日顺延至下一净值日</div>
+                        </div>
+                        <div class="dc-item ps-cell ps-cell-key"
+                          :title="`按最新净值（${dcaPlan.body.pending_buy.nav_date}）距全史高点回撤 ${pct1(dcaPlan.body.pending_buy.drawdown)} 预估——以扣款日实际回撤为准`">
+                          <div class="dc-label">本期预估金额</div>
+                          <div class="dc-value">{{ dcaPlan.body.pending_buy.amount != null ? fmt(Math.round(dcaPlan.body.pending_buy.amount)) + ' 元' : dcaPlanMultText(dcaPlan.body.pending_buy.mult) }}</div>
+                          <div class="ps-hint">待扣款 · 以扣款日实际回撤为准</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">预估倍数</div>
+                          <div class="dc-value">{{ dcaPlanMultText(dcaPlan.body.pending_buy.mult) }}</div>
+                          <div class="ps-hint">{{ dcaPlan.body.pending_buy.nav_date }} 净值 {{ dcaPlan.body.pending_buy.nav }} · 回撤 {{ pct1(dcaPlan.body.pending_buy.drawdown) }}</div>
+                        </div>
+                        <div class="dc-item ps-cell"
+                          :title="`最新净值 ${dcaPlan.body.pending_buy.nav}（${dcaPlan.body.pending_buy.nav_date}）距全史最高点的回撤`">
+                          <div class="dc-label">当前回撤</div>
+                          <div class="dc-value">{{ pct1(dcaPlan.body.pending_buy.drawdown) }}</div>
+                          <div class="ps-hint">距全史最高点</div>
+                        </div>
+                      </div>
+                      <div class="dc-grid ps-cells ps-cells-3" v-else>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">下期扣款日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.next_buy_date }}</div>
+                          <div class="ps-hint">每月 {{ dcaPlanDay }} 号，遇非交易日顺延至下一净值日</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">本期扣款</div>
+                          <div class="dc-value">已完成 ✓</div>
+                          <div class="ps-hint">本月 {{ dcaPlanDay }} 号已按当时回撤档位执行</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">止盈提醒</div>
+                          <div class="dc-value">关注浮盈 {{ pct1(dcaPlan.body.state.profit_rate) }}</div>
+                          <div class="ps-hint">任一净值日浮盈达 {{ pct0(dcaPlanTp) }} 即全仓止盈</div>
+                        </div>
+                      </div>
+                      <p class="note ps-guide">行动指引：每个扣款日（{{ dcaPlanDay }} 号，遇非交易日为下一净值日）打开本页看「本期预估金额」按档位扣款；浮盈触及 {{ pct0(dcaPlanTp) }} 的当日（15:00 前）全部赎回，下个扣款日重新开始一轮。历史回测为统计参考，不构成操作建议。</p>
+
+                      <!-- 净值与回撤锚点（四十二轮）：倍数/回撤档位所依据的净值口径 -->
+                      <div class="ps-anchors" data-nav-info v-if="dcaPlan.body.nav_info">
+                        <div class="ps-subhead">净值与回撤锚点</div>
+                        <div class="dc-grid ps-cells ps-cells-4">
+                          <div class="dc-item ps-cell" title="基金最新披露的单位净值（与基金 APP 展示一致）及披露日期">
+                            <div class="dc-label">最新单位净值<span class="ps-date">{{ dcaPlan.body.nav_info.date }}</span></div>
+                            <div class="dc-value mono">{{ dcaPlan.body.nav_info.unit_nav != null ? dcaPlan.body.nav_info.unit_nav.toFixed(4) : '—' }}</div>
+                            <div class="ps-hint">累计净值 <span class="mono">{{ dcaPlan.body.nav_info.accum_nav != null ? dcaPlan.body.nav_info.accum_nav.toFixed(4) : '—' }}</span></div>
+                          </div>
+                          <div class="dc-item ps-cell" title="计划重放使用的复权净值（净值口径链：单位净值+分红，任意两日之比即真实持有收益；与回测页的日增长率连乘链有千分位级差异）；复权因子 = 复权净值 ÷ 单位净值">
+                            <div class="dc-label">回测复权净值<span class="ps-date">{{ dcaPlan.body.nav_info.date }}</span></div>
+                            <div class="dc-value mono">{{ dcaPlan.body.nav_info.adj_nav != null ? dcaPlan.body.nav_info.adj_nav.toFixed(4) : '—' }}</div>
+                            <div class="ps-hint">复权因子 <span class="mono">{{ dcaPlan.body.nav_info.adj_factor != null ? dcaPlan.body.nav_info.adj_factor.toFixed(4) + '×' : '—' }}</span></div>
+                          </div>
+                          <div class="dc-item ps-cell" title="回撤加码用于计算当前回撤的全史最高复权净值及其出现日期">
+                            <div class="dc-label">历史峰值（回撤锚点）<span class="ps-date">{{ dcaPlan.body.nav_info.peak_date }}</span></div>
+                            <div class="dc-value mono">{{ dcaPlan.body.nav_info.peak_adj_nav != null ? dcaPlan.body.nav_info.peak_adj_nav.toFixed(4) : '—' }}</div>
+                            <div class="ps-hint">当前回撤 <span class="mono">{{ dcaPlan.body.nav_info.drawdown != null ? pct1(dcaPlan.body.nav_info.drawdown) : '—' }}</span></div>
+                          </div>
+                          <div class="dc-item ps-cell" title="回测复权净值序列的全史起点日期与首日基准值">
+                            <div class="dc-label">回测起点基准<span class="ps-date">{{ dcaPlan.body.nav_info.base_date }}</span></div>
+                            <div class="dc-value mono">{{ dcaPlan.body.nav_info.base_adj_nav != null ? dcaPlan.body.nav_info.base_adj_nav.toFixed(4) : '—' }}</div>
+                            <div class="ps-hint">首日单位净值 <span class="mono">{{ dcaPlan.body.nav_info.base_unit_nav != null ? dcaPlan.body.nav_info.base_unit_nav.toFixed(4) : '—' }}</span></div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- 当前这一轮：浮盈主数 + 距止盈线进度 + 轮内资金/时间线 + 计划累计 -->
+                  <section class="card ps-card" data-plan-round>
+                    <header class="ps-card-head">
+                      <h3 class="ps-card-title">当前这一轮</h3>
+                    </header>
+                    <div class="ps-card-body ps-round-body">
+                      <div class="dc-item ps-cell ps-hero" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈。市值按净值口径：申购净额 ÷ 成交日单位净值 × 最新单位净值（与基金 APP「份额 × 最新净值」同式），申购费率见「每期买入记录」">
+                        <div class="dc-label">当前浮盈<span class="ps-hint ps-hint--inline" v-if="dcaTpProgress == null">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
+                        <div class="dc-value"><span v-if="dcaPlan.body.state.profit_rate != null"
+                          :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct3(dcaPlan.body.state.profit_rate) }}</span><span v-else class="ps-na">—</span></div>
+                        <template v-if="dcaTpProgress != null">
+                          <div class="ps-tp-track" aria-hidden="true"><i class="ps-tp-fill"
+                            :style="{ '--tp-p': dcaTpProgress / 100 }"></i></div>
+                          <div class="ps-tp-ends"><span>0% 回本</span><span>止盈线 {{ pct0(dcaPlanTp) }}</span></div>
+                        </template>
+                      </div>
+                      <div class="dc-grid ps-cells ps-cells-4">
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">本轮已投入</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.invested != null ? fmt(dcaPlan.body.state.invested) + ' 元' : '—' }}</div>
+                          <div class="ps-hint">当前轮累计投入</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="当前轮持仓按最新净值折算的市值（扣赎回费前）">
+                          <div class="dc-label">当前市值</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.value ? fmt(dcaPlan.body.state.value) + ' 元' : '—' }}</div>
+                          <div class="ps-hint">按最新净值折算 · 扣赎回费前</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="距止盈线还差多少个百分点（负数=已越线）">
+                          <div class="dc-label">距止盈线</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
+                          <div class="ps-hint">浮盈口径</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">计划轮次</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.rounds + 1 }}<span class="ps-hint ps-hint--inline">（进行中）</span></div>
+                          <div class="ps-hint">已止盈 {{ dcaPlan.body.state.rounds }} 轮</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">本轮开始日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.state.round_start || '—' }}</div>
+                          <div class="ps-hint">上次止盈后首个扣款日</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">上次止盈日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.state.last_tp || '—' }}</div>
+                          <div class="ps-hint">{{ dcaPlan.body.state.last_tp ? '上一轮触及止盈线的净值日' : '从未止盈显示 —' }}</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">
+                          <div class="dc-label">已落袋收益</div>
+                          <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) > 0 ? 'chg-up' : (dcaPlan.body.state.realized || 0) < 0 ? 'chg-down' : ''">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
+                          <div class="ps-hint">计划窗口 · 已止盈轮次合计</div>
+                        </div>
+                        <div class="dc-item ps-cell"
+                          :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对落库基础金额（${fmt(dcaPlan.body.plan.base)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
+                          <div class="dc-label">止盈轮均月投入</div>
+                          <div class="dc-value">{{ dcaPlanRoundStats ? dcaPlanRoundStats.avgMult.toFixed(2) + '×' : '—' }}</div>
+                          <div class="ps-hint">{{ dcaPlanRoundStats ? `÷ 基础 ${fmt(dcaPlan.body.plan.base)} 元 · 月均 ${fmt(Math.round(dcaPlanRoundStats.avgMonthly))} 元` : '尚无止盈轮次' }}</div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- 每期买入记录 -->
+                  <section class="card ps-card" data-plan-buys>
+                    <header class="ps-card-head">
+                      <h3 class="ps-card-title">每期买入记录<span class="ps-card-meta">{{ dcaPlanBuys.length }} 期 · 第 {{ dcaPlanStart }} 起投<template v-if="dcaSubRateText"> · <a href="#" class="dc-fee-link" data-sub-rate-link title="计划重放当前使用的申购费率。与基金 APP 的成交费率对不上时，点此填实际费率" @click.prevent="openDcaPlanConfig">{{ dcaSubRateText }}</a></template></span></h3>
+                      <button class="ps-btn" @click="openDcaManualDialog">+ 添加记录</button>
+                    </header>
+                    <div class="ps-card-body ps-table-wrap">
+                      <DataTable :value="dcaPlanBuys" :paginator="dcaPlanBuys.length > 12" :rows="12" dataKey="rowKey"
+                        stripedRows size="small" v-if="dcaPlanBuys.length">
+                        <Column field="date" header="扣款日" style="width: 210px">
+                          <template #body="{ data }">
+                            <span class="mono">{{ data.date }}</span>
+                            <span v-if="data.manual" class="manual-tag"
+                              :title="data.input_date && data.input_date !== data.date ? `手动登记日 ${data.input_date}（非交易日顺延至下一净值日）` : '手动添加的实盘定投记录'">手动</span>
+                            <span v-if="data.pending" class="pending-tag"
+                              title="当日净值尚未入库（T+1 滞后），待净值更新后自动按当日净值折算份额">待净值</span>
+                          </template>
+                        </Column>
+                        <Column field="nav" header="复权净值" style="width: 110px" bodyClass="num-col" headerClass="num-col">
+                          <template #body="{ data }">{{ data.nav != null ? data.nav : '—' }}</template>
+                        </Column>
+                        <Column field="multText" header="倍数" style="width: 90px" bodyClass="num-col" headerClass="num-col" />
+                        <Column field="amount" header="金额" style="width: 110px" bodyClass="num-col" headerClass="num-col">
+                          <template #body="{ data }">{{ fmt(data.amount) }} 元</template>
+                        </Column>
+                        <Column field="shares" header="份额" style="width: 130px" bodyClass="num-col" headerClass="num-col">
+                          <template #body="{ data }">{{ data.shares != null ? fmtShares(data.shares) : '—' }}</template>
+                        </Column>
+                        <Column field="round" header="轮次" style="width: 90px" bodyClass="num-col" headerClass="num-col">
+                          <template #body="{ data }">第 {{ data.round }} 轮</template>
+                        </Column>
+                        <Column header="操作" style="width: 72px">
+                          <template #body="{ data }">
+                            <button v-if="data.manual" class="detail-btn"
+                              title="移除这条手动添加的定投记录（不会进入已删除期次列表）"
+                              @click="delDcaManualBuy(data)">删除</button>
+                            <button v-else class="detail-btn"
+                              title="这一期实际没有买入——删除后计划状态/轮次随之重算（可恢复）"
+                              @click="delDcaPlanBuy(data.date)">删除</button>
+                          </template>
+                        </Column>
+                      </DataTable>
+                      <div class="ps-card-foot">
+                        <p class="note" v-if="(dcaPlan.body.deleted_buys || []).length">
+                          已手动删除的期次：<template v-for="(d, i) in dcaPlan.body.deleted_buys"
+                            :key="d"><span class="mono">{{ d }}</span><button class="detail-btn"
+                              style="margin-left: 4px" @click="restoreDcaPlanBuy(d)">恢复</button><span
+                              v-if="i < dcaPlan.body.deleted_buys.length - 1">、</span></template>
+                          ——删除表示这一期实际没有买入，恢复表示该期已买入或撤销删除
+                        </p>
+                        <p class="note" v-else-if="!dcaPlanBuys.length">首期扣款后显示买入记录（净值披露有 T+1 滞后）。</p>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- 止盈记录 -->
+                  <section class="card ps-card" data-plan-tps v-if="(dcaPlan.body.tps || []).length">
+                    <header class="ps-card-head">
+                      <h3 class="ps-card-title">止盈记录<span class="ps-card-meta">已达 {{ pct0(dcaPlanTp) }} 止盈线的轮次 · 共 {{ dcaPlan.body.tps.length }} 轮</span></h3>
+                    </header>
+                    <div class="ps-card-body ps-table-wrap">
+                      <DataTable :value="dcaPlan.body.tps" :paginator="dcaPlan.body.tps.length > 8" :rows="8" dataKey="date"
+                        stripedRows size="small">
+                        <Column field="date" header="止盈日" style="width: 110px">
+                          <template #body="{ data }"><span class="mono">{{ data.date }}</span></template>
+                        </Column>
+                        <Column field="round_days" header="轮内天数" style="width: 100px" bodyClass="num-col" headerClass="num-col" />
+                        <Column field="invested" header="轮投入" style="width: 120px" bodyClass="num-col" headerClass="num-col">
+                          <template #body="{ data }">{{ fmt(data.invested) }} 元</template>
+                        </Column>
+                        <Column field="net_profit" header="净落袋" bodyClass="num-col" headerClass="num-col">
+                          <template #body="{ data }"><span :class="data.net_profit > 0 ? 'chg-up' : data.net_profit < 0 ? 'chg-down' : ''">{{ fmt(Math.round(data.net_profit)) }} 元</span></template>
+                        </Column>
+                        <Column field="profit" header="止盈收益率" style="width: 120px" bodyClass="num-col" headerClass="num-col">
+                          <template #body="{ data }">{{ pct1(data.profit) }}</template>
+                        </Column>
+                      </DataTable>
+                    </div>
+                  </section>
+
+                  <!-- 规则与口径（原页头整段说明，按条目拆分、默认折叠） -->
+                  <details class="ps-rules" data-plan-rules>
+                    <summary class="ps-rules-summary">规则与口径说明</summary>
+                    <dl class="ps-rules-list">
+                      <dt>重放</dt><dd>按基金全史净值用引擎原规则重放这份计划</dd>
+                      <dt>每期金额</dt><dd>= 基础金额 × 当日倍数（回撤加码：距全史高点回撤 ≥10% → 1.5×、≥20% → 2×，余者 1×；以扣款日实际回撤为准）</dd>
+                      <dt>止盈</dt><dd>浮盈达止盈线 {{ pct0(dcaPlanTp) }} 当日全仓止盈、下个扣款日重开一轮</dd>
+                      <dt>费率</dt><dd>A 类申购一折</dd>
+                      <dt>设置</dt><dd>可点「设置计划」切换定投基金并保存完整计划参数（均自动落库记住）</dd>
+                      <dt>数据</dt><dd>净值数据截至 {{ dcaPlan.body.window?.end || '—' }}</dd>
+                    </dl>
+                  </details>
+                </section>
+                <!-- ④ 历史参考：全史窗口的统计结果，与上面的计划实况分开 -->
+                <section class="ps-zone" data-plan-zone="ref">
+                  <div class="ps-zone-head">
+                    <h3 class="ps-zone-title">历史参考</h3>
+                    <span class="ps-zone-desc">基金全史窗口的统计结果，与你的计划窗口不同 · 不构成操作建议</span>
                   </div>
-                  <div class="dc-item" title="回撤加码用于计算当前回撤的全史最高复权净值及其出现日期">
-                    <div class="dc-label">历史峰值（回撤锚点）<span class="dc-hint mono">{{ dcaPlan.body.nav_info.peak_date }}</span></div>
-                    <div class="dc-value mono">{{ dcaPlan.body.nav_info.peak_adj_nav != null ? dcaPlan.body.nav_info.peak_adj_nav.toFixed(4) : '—' }}</div>
-                    <div class="dc-label" style="font-weight: 400">当前回撤 <span class="mono">{{ dcaPlan.body.nav_info.drawdown != null ? pct1(dcaPlan.body.nav_info.drawdown) : '—' }}</span></div>
+
+                  <!-- 历史模拟参考 -->
+                  <section class="card ps-card" data-plan-ref v-if="dcaPlan.body.reference">
+                    <header class="ps-card-head">
+                      <h3 class="ps-card-title">历史模拟参考<span class="ps-card-meta">该基金全史窗口跑同策略（{{ dcaModeLabelOf(dcaPlanMethod) }} · 止盈 {{ pct0(dcaPlanTp) }} · {{ dcaPlan.body.reference.months }} 个月）</span></h3>
+                    </header>
+                    <div class="ps-card-body">
+                      <div class="dc-grid ps-cells ps-cells-6">
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">止盈轮次</div>
+                          <div class="dc-value">{{ dcaPlan.body.reference.rounds ?? '—' }}</div>
+                          <div class="ps-hint">全史窗口</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">平均止盈间隔</div>
+                          <div class="dc-value">{{ dcaPlan.body.reference.gap_avg_days != null ? '≈' + (dcaPlan.body.reference.gap_avg_days / 30.44).toFixed(1) + ' 月/轮' : '—' }}</div>
+                          <div class="ps-hint">同费率口径</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="历史回测口径的「止盈轮均月投入」：全史已完成止盈轮次中每轮「轮内总投入 ÷ 轮内月数」的月均投入金额（回测基础 1,000 元/月）">
+                          <div class="dc-label">止盈轮均月投入</div>
+                          <div class="dc-value">{{ dcaPlan.body.reference.avg_round_monthly != null ? fmt(dcaPlan.body.reference.avg_round_monthly) + ' 元' : '—' }}</div>
+                          <div class="ps-hint">历史 · ÷1,000 元<template v-if="dcaPlan.body.reference.avg_round_monthly != null"> · {{ (dcaPlan.body.reference.avg_round_monthly / 1000).toFixed(2) }}×</template></div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">总收益率</div>
+                          <div class="dc-value"><span v-if="dcaPlan.body.reference.profit_rate != null"
+                            :class="dcaPlan.body.reference.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(dcaPlan.body.reference.profit_rate) }}</span><span v-else>—</span></div>
+                          <div class="ps-hint">全史止盈重来</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">年化 XIRR</div>
+                          <div class="dc-value"><span v-if="dcaPlan.body.reference.xirr != null"
+                            :class="dcaPlan.body.reference.xirr >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(dcaPlan.body.reference.xirr) }}</span><span v-else>—</span></div>
+                          <div class="ps-hint">全史资金加权</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">已落袋收益</div>
+                          <div class="dc-value">{{ dcaPlan.body.reference.realized != null ? fmt(Math.round(dcaPlan.body.reference.realized)) + ' 元' : '—' }}</div>
+                          <div class="ps-hint">不含当前持仓</div>
+                        </div>
+                      </div>
+                      <p class="note ps-guide">历史模拟的窗口是基金全史（{{ dcaPlan.body.window.start }} 起），与你的计划窗口（{{ dcaPlanStart }} 起）不同——过去的表现不代表这份计划未来的结果，历史统计不构成任何操作建议。</p>
+                    </div>
+                  </section>
+
+                  <!-- 止盈策略对比（五十一轮）：同一份定投买入行为只换退出规则
+                       的对照实验（固定30% / 移动止盈12组合 / 分批 / 估值分位 / 不止盈），
+                       后端实时计算，disc 一折口径与计划页一致，随基金切换重查 -->
+                  <section class="card ps-card" data-tp-compare v-if="tpCompare.body && tpCompare.body.status === 'up'">
+                    <header class="ps-card-head">
+                      <h3 class="ps-card-title">止盈策略对比</h3>
+                      <span class="ps-card-meta">{{ tpCompare.body.code }} {{ tpCompare.body.name }} · {{ dcaModeLabelOf(tpCompare.body.method) }} · 申购一折口径 · 净值截至 {{ tpCompare.body.window_end }} · 实时计算 {{ tpCompare.body.elapsed_ms }}ms</span>
+                    </header>
+                    <div class="ps-card-body">
+                      <!-- 结论前置（data-tp-note）；策略定义与实验口径默认折叠 -->
+                      <p class="ps-conclusion" data-tp-note>{{ tpCompareNote }}</p>
+                      <details class="ps-details">
+                        <summary>对照实验说明：同一份定投买入行为，只换退出规则</summary>
+                        <p class="note">同一份定投买入行为、只换退出规则的对照实验：移动止盈 = 当轮浮盈峰值 ≥ 激活线后武装，从峰值回撤满回撤线当日全仓止盈开新一轮；分批止盈 = 浮盈达档位按比例赎回、末档清仓；估值分位（仅沪深300 指数基金显示，数据源中证官网整体法 PE·无前视）= 跟踪指数 PE 分位 ≥ 阈值当日全仓清仓并停投、跌回阈值恢复定投（「买入不看估值」行为磨损对照）；不止盈 = 拿到期末。高亮「最优」= 该窗口一折口径 XIRR 最高（差 0.5pp 内视为打平）。历史回测为统计参考，不构成操作建议。</p>
+                      </details>
+
+                      <!-- 双窗口表并排（窄容器自动上下叠放）：行序一致可逐行对照，
+                           点行 = 在下方净值图展示该策略止盈点 -->
+                      <div class="ps-tp-tables">
+                        <div class="ps-tp-window" v-for="wk in ['w10', 'full']" :key="wk">
+                          <div class="ps-subhead">{{ tpCompare.body.windows[wk].label }}<span class="ps-hint">{{ tpCompare.body.windows[wk].start }} ~ {{ tpCompare.body.windows[wk].end }}</span></div>
+                          <DataTable :value="tpTableRows(wk)" dataKey="key" size="small"
+                            class="ps-tp-table"
+                            :rowClass="data => tpRowClass(wk, data)"
+                            @row-click="e => { tpChartKey = e.data.key; tpChartWk = wk }">
+                            <Column field="label" header="策略">
+                              <template #body="{ data }">
+                                <span :style="tpIsBest(wk, data.key) ? 'font-weight:600;color:#0e8345' : ''">{{ data.label }}</span>
+                              </template>
+                            </Column>
+                            <Column header="XIRR" bodyClass="num-col" headerClass="num-col ps-col-em">
+                              <template #body="{ data }">
+                                <span :class="data.xirr_disc != null && data.xirr_disc >= 0 ? 'chg-up' : 'chg-down'"
+                                  :style="tpIsBest(wk, data.key) ? 'font-weight:600' : ''">{{ data.xirr_disc != null ? (data.xirr_disc * 100).toFixed(2) + '%' : '—' }}</span>
+                              </template>
+                            </Column>
+                            <Column header="轮次" bodyClass="num-col" headerClass="num-col">
+                              <template #body="{ data }">{{ data.rounds }}</template>
+                            </Column>
+                            <Column header="均持有" bodyClass="num-col" headerClass="num-col">
+                              <template #body="{ data }">{{ data.avg_hold_days != null ? Math.round(data.avg_hold_days) + ' 天' : '—' }}</template>
+                            </Column>
+                            <Column header="已落袋" bodyClass="num-col" headerClass="num-col">
+                              <template #body="{ data }">{{ fmt(Math.round(data.realized || 0)) }} 元</template>
+                            </Column>
+                            <Column header="总收益率" bodyClass="num-col" headerClass="num-col">
+                              <template #body="{ data }">{{ data.profit_rate != null ? pct1(data.profit_rate) : '—' }}</template>
+                            </Column>
+                            <Column header="" style="width: 52px" bodyClass="num-col">
+                              <template #body="{ data }">
+                                <span v-if="tpIsBest(wk, data.key)" data-tp-best class="manual-tag ps-best-tag">最优</span>
+                              </template>
+                            </Column>
+                          </DataTable>
+                        </div>
+                      </div>
+
+                      <!-- 净值趋势 + 止盈点标记（五十三轮）：复权净值线上叠当前
+                           选中策略的止盈日三角标记，切策略/窗口联动、点上表行同选 -->
+                      <div class="ps-chart-tools">
+                        <span class="ps-subhead">净值趋势与止盈点</span>
+                        <span class="src-seg">
+                          <button type="button" class="src-seg-btn" data-tp-chart-wk="w10"
+                            :class="tpChartWk === 'w10' ? 'active' : ''"
+                            @click="tpChartWk = 'w10'">近10年</button>
+                          <button type="button" class="src-seg-btn" data-tp-chart-wk="full"
+                            :class="tpChartWk === 'full' ? 'active' : ''"
+                            @click="tpChartWk = 'full'">全史</button>
+                        </span>
+                        <select class="plan-tp-select ps-input" v-model="tpChartKey"
+                          aria-label="止盈策略"
+                          :title="`在净值曲线上展示「${tpCompare.body.strategies.find(s => s.key === tpChartKey)?.label}」各轮止盈点`">
+                          <option v-for="s in tpCompare.body.strategies" :key="s.key"
+                            :value="s.key">{{ s.label }}</option>
+                        </select>
+                        <span class="ps-hint">三角 = 该策略止盈日（悬停看持有天数/浮盈/落袋）· 点上方对比表的行也可切换</span>
+                      </div>
+                      <div ref="tpChartEl" class="ps-tp-chart" data-tp-chart></div>
+                      <p class="note ps-chart-note" data-tp-chart-note>
+                        当前查看：{{ tpChartWk === 'w10' ? '近10年' : '全史' }} ·
+                        {{ tpCompare.body.strategies.find(s => s.key === tpChartKey)?.label }}
+                        · {{ (tpCompare.body.windows[tpChartWk].rows[tpChartKey]?.exits || []).length }} 个止盈点<template v-if="tpPartialsCount">（其中部分止盈 {{ tpPartialsCount }} 次）</template>
+                        （不止盈策略无标记；净值曲线 = 回测复权口径，与止盈点同刻度可直读；红▲=清仓轮、橙△=部分止盈）
+                      </p>
+                    </div>
+                  </section>
+                  <!-- 生产上该查询约 4 秒才回：这段时间「历史参考」分区下只挂着加载占位，
+                       回包后由上面两张分支（就绪 / 降级）之一接替 -->
+                  <div class="card ps-state" data-tp-compare-loading
+                    v-else-if="tpCompare.status === 'loading'">
+                    <p class="note">正在加载止盈策略对比…</p>
                   </div>
-                  <div class="dc-item" title="回测复权净值序列的全史起点日期与首日基准值">
-                    <div class="dc-label">回测起点基准<span class="dc-hint mono">{{ dcaPlan.body.nav_info.base_date }}</span></div>
-                    <div class="dc-value mono">{{ dcaPlan.body.nav_info.base_adj_nav != null ? dcaPlan.body.nav_info.base_adj_nav.toFixed(4) : '—' }}</div>
-                    <div class="dc-label" style="font-weight: 400">首日单位净值 <span class="mono">{{ dcaPlan.body.nav_info.base_unit_nav != null ? dcaPlan.body.nav_info.base_unit_nav.toFixed(4) : '—' }}</span></div>
+                  <div class="card ps-state" data-tp-compare-down
+                    v-else-if="tpCompare.status === 'down'">
+                    <p class="note">止盈策略对比暂不可用：{{ tpCompare.detail }} · 稍后重试即可恢复（不阻断计划页其余功能）</p>
                   </div>
-                </div>
+                </section>
+              </template>
+              <!-- 后端降级契约「始终 200」：库不可达/基金无净值时回 {status:'down', detail}，
+                   loadDcaPlan 原样存入 body——六十一轮前这种响应什么都不渲染（页头下一片
+                   空白）。必须排在 up 分支之后，否则会把正常响应也截走 -->
+              <div class="card ps-state" data-plan-down v-else-if="dcaPlan.body">
+                <p class="note">{{ dcaPlan.body.detail || '数据不可用' }} · 点击「重新检测」或稍后重试</p>
               </div>
 
-              <!-- 当前轮状态 -->
-              <div class="dc-grid" style="grid-template-columns: repeat(5, 1fr); margin: 12px 0">
-                <div class="dc-item">
-                  <div class="dc-label">计划轮次<span class="dc-hint">已止盈 {{ dcaPlan.body.state.rounds }} 轮</span></div>
-                  <div class="dc-value">{{ dcaPlan.body.state.rounds + 1 }}<span class="dc-hint">（进行中）</span></div>
-                </div>
-                <div class="dc-item">
-                  <div class="dc-label" title="当前轮（上次止盈后重新开始）已投入的现金合计">本轮已投入<span class="dc-hint">进行中</span></div>
-                  <div class="dc-value">{{ dcaPlan.body.state.invested != null ? fmt(dcaPlan.body.state.invested) + ' 元' : '—' }}</div>
-                </div>
-                <div class="dc-item">
-                  <div class="dc-label" title="当前轮持仓按最新净值折算的市值（扣赎回费前）">当前市值<span class="dc-hint">进行中</span></div>
-                  <div class="dc-value">{{ dcaPlan.body.state.value ? fmt(dcaPlan.body.state.value) + ' 元' : '—' }}</div>
-                </div>
-                  <div class="dc-item">
-                    <div class="dc-label" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈。市值按净值口径：申购净额 ÷ 成交日单位净值 × 最新单位净值（与基金 APP「份额 × 最新净值」同式），申购费率见「每期买入记录」">当前浮盈<span class="dc-hint">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
-                  <div class="dc-value"><span v-if="dcaPlan.body.state.profit_rate != null"
-                    :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct3(dcaPlan.body.state.profit_rate) }}</span><span v-else>—</span></div>
-                </div>
-                <div class="dc-item">
-                  <div class="dc-label" title="距止盈线还差多少个百分点（负数=已越线）">距止盈线<span class="dc-hint">浮盈口径</span></div>
-                  <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
-                </div>
-              </div>
-              <div class="dc-grid" style="grid-template-columns: repeat(4, 1fr); margin: 0 0 12px">
-                <div class="dc-item">
-                  <div class="dc-label">本轮开始日<span class="dc-hint">上次止盈后首个扣款日</span></div>
-                  <div class="dc-value mono">{{ dcaPlan.body.state.round_start || '—' }}</div>
-                </div>
-                <div class="dc-item">
-                  <div class="dc-label">上次止盈日<span class="dc-hint">从未止盈显示 —</span></div>
-                  <div class="dc-value mono">{{ dcaPlan.body.state.last_tp || '—' }}</div>
-                </div>
-                <div class="dc-item">
-                  <div class="dc-label" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">已落袋收益<span class="dc-hint">计划窗口</span></div>
-                  <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) >= 0 ? 'chg-up' : 'chg-down'">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
-                </div>
-                <div class="dc-item"
-                  :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对落库基础金额（${fmt(dcaPlan.body.plan.base)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
-                  <div class="dc-label">止盈轮均月投入<span class="dc-hint">{{ dcaPlanRoundStats ? `÷ 基础 ${fmt(dcaPlan.body.plan.base)} 元 · 月均 ${fmt(Math.round(dcaPlanRoundStats.avgMonthly))} 元` : '尚无止盈轮次' }}</span></div>
-                  <div class="dc-value" :style="dcaPlanRoundStats ? 'color: #0f62fe' : ''">{{ dcaPlanRoundStats ? dcaPlanRoundStats.avgMult.toFixed(2) + '×' : '—' }}</div>
-                </div>
-              </div>
-
-              <!-- 每期买入记录 -->
-              <div class="card" style="padding: 14px 16px 18px; margin: 12px 0">
-                <div style="display: flex; align-items: center; justify-content: space-between; margin: 0 0 8px; gap: 8px; flex-wrap: wrap">
-                  <h3 class="h2" style="margin: 0">每期买入记录<span class="dc-hint" style="margin-left: 6px">{{ dcaPlanBuys.length }} 期 · 第 {{ dcaPlanStart }} 起投<template v-if="dcaSubRateText"> · <a href="#" class="dc-fee-link" data-sub-rate-link title="计划重放当前使用的申购费率。与基金 APP 的成交费率对不上时，点此填实际费率" @click.prevent="openDcaPlanConfig">{{ dcaSubRateText }}</a></template></span></h3>
-                  <button class="src-seg-btn" @click="openDcaManualDialog">+ 添加记录</button>
-                </div>
-                <DataTable :value="dcaPlanBuys" paginator :rows="12" dataKey="rowKey"
-                  stripedRows size="small" v-if="dcaPlanBuys.length">
-                  <Column field="date" header="扣款日" style="width: 210px">
-                    <template #body="{ data }">
-                      <span class="mono">{{ data.date }}</span>
-                      <span v-if="data.manual" class="manual-tag"
-                        :title="data.input_date && data.input_date !== data.date ? `手动登记日 ${data.input_date}（非交易日顺延至下一净值日）` : '手动添加的实盘定投记录'">手动</span>
-                      <span v-if="data.pending" class="pending-tag"
-                        title="当日净值尚未入库（T+1 滞后），待净值更新后自动按当日净值折算份额">待净值</span>
-                    </template>
-                  </Column>
-                  <Column field="nav" header="复权净值" style="width: 110px" bodyClass="num-col">
-                    <template #body="{ data }">{{ data.nav != null ? data.nav : '—' }}</template>
-                  </Column>
-                  <Column field="multText" header="倍数" style="width: 90px" bodyClass="num-col" />
-                  <Column field="amount" header="金额" style="width: 110px" bodyClass="num-col">
-                    <template #body="{ data }">{{ fmt(data.amount) }} 元</template>
-                  </Column>
-                  <Column field="shares" header="份额" style="width: 130px" bodyClass="num-col">
-                    <template #body="{ data }">{{ data.shares != null ? fmtShares(data.shares) : '—' }}</template>
-                  </Column>
-                  <Column field="round" header="轮次" style="width: 90px" bodyClass="num-col">
-                    <template #body="{ data }">第 {{ data.round }} 轮</template>
-                  </Column>
-                  <Column header="操作" style="width: 72px">
-                    <template #body="{ data }">
-                      <button v-if="data.manual" class="detail-btn"
-                        title="移除这条手动添加的定投记录（不会进入已删除期次列表）"
-                        @click="delDcaManualBuy(data)">删除</button>
-                      <button v-else class="detail-btn"
-                        title="这一期实际没有买入——删除后计划状态/轮次随之重算（可恢复）"
-                        @click="delDcaPlanBuy(data.date)">删除</button>
-                    </template>
-                  </Column>
-                </DataTable>
-                <p class="note" v-if="(dcaPlan.body.deleted_buys || []).length"
-                  style="margin: 8px 0 0">
-                  已手动删除的期次：<template v-for="(d, i) in dcaPlan.body.deleted_buys"
-                    :key="d"><span class="mono">{{ d }}</span><button class="detail-btn"
-                      style="margin-left: 4px" @click="restoreDcaPlanBuy(d)">恢复</button><span
-                      v-if="i < dcaPlan.body.deleted_buys.length - 1">、</span></template>
-                  ——删除表示这一期实际没有买入，恢复表示该期已买入或撤销删除
-                </p>
-                <p class="note" v-else-if="!dcaPlanBuys.length" style="margin: 0">首期扣款后显示买入记录（净值披露有 T+1 滞后）。</p>
-              </div>
-
-              <!-- 止盈策略对比（五十一轮）：同一份定投买入行为只换退出规则
-                   的对照实验（固定30% / 移动止盈12组合 / 不止盈），后端实时
-                   计算，disc 一折口径与计划页一致，随基金切换重查 -->
-              <div class="card" data-tp-compare style="padding: 14px 16px 18px; margin: 12px 0"
-                v-if="tpCompare.body && tpCompare.body.status === 'up'">
-                <h3 class="h2" style="margin: 0 0 6px">止盈策略对比<span class="dc-hint" style="margin-left: 6px">{{ tpCompare.body.code }} {{ tpCompare.body.name }} · {{ dcaModeLabelOf(tpCompare.body.method) }} · 申购一折口径 · 净值截至 {{ tpCompare.body.window_end }} · 实时计算 {{ tpCompare.body.elapsed_ms }}ms</span></h3>
-                <p class="note" style="margin: 0 0 10px">同一份定投买入行为、只换退出规则的对照实验：移动止盈 = 当轮浮盈峰值 ≥ 激活线后武装，从峰值回撤满回撤线当日全仓止盈开新一轮；分批止盈 = 浮盈达档位按比例赎回、末档清仓；估值分位（仅沪深300 指数基金显示，数据源中证官网整体法 PE·无前视）= 跟踪指数 PE 分位 ≥ 阈值当日全仓清仓并停投、跌回阈值恢复定投（「买入不看估值」行为磨损对照）；不止盈 = 拿到期末。高亮「最优」= 该窗口一折口径 XIRR 最高（差 0.5pp 内视为打平）。历史回测为统计参考，不构成操作建议。</p>
-                <div v-for="wk in ['w10', 'full']" :key="wk" style="margin: 4px 0 14px">
-                  <div class="dc-label" style="margin: 0 0 4px; font-weight: 600">{{ tpCompare.body.windows[wk].label }}（{{ tpCompare.body.windows[wk].start }} ~ {{ tpCompare.body.windows[wk].end }}）</div>
-                  <DataTable :value="tpTableRows(wk)" dataKey="key" stripedRows size="small"
-                    @row-click="e => { tpChartKey = e.data.key; tpChartWk = wk }">
-                    <Column field="label" header="策略">
-                      <template #body="{ data }">
-                        <span :style="tpIsBest(wk, data.key) ? 'font-weight:600;color:#0e8345' : ''">{{ data.label }}</span>
-                      </template>
-                    </Column>
-                    <Column header="XIRR" bodyClass="num-col">
-                      <template #body="{ data }">
-                        <span :class="data.xirr_disc != null && data.xirr_disc >= 0 ? 'chg-up' : 'chg-down'"
-                          :style="tpIsBest(wk, data.key) ? 'font-weight:600' : ''">{{ data.xirr_disc != null ? (data.xirr_disc * 100).toFixed(2) + '%' : '—' }}</span>
-                      </template>
-                    </Column>
-                    <Column header="轮次" bodyClass="num-col">
-                      <template #body="{ data }">{{ data.rounds }}</template>
-                    </Column>
-                    <Column header="均持有" bodyClass="num-col">
-                      <template #body="{ data }">{{ data.avg_hold_days != null ? Math.round(data.avg_hold_days) + ' 天' : '—' }}</template>
-                    </Column>
-                    <Column header="已落袋" bodyClass="num-col">
-                      <template #body="{ data }">{{ fmt(Math.round(data.realized || 0)) }} 元</template>
-                    </Column>
-                    <Column header="总收益率" bodyClass="num-col">
-                      <template #body="{ data }">{{ data.profit_rate != null ? pct1(data.profit_rate) : '—' }}</template>
-                    </Column>
-                    <Column header="" style="width: 64px" bodyClass="num-col">
-                      <template #body="{ data }">
-                        <span v-if="tpIsBest(wk, data.key)" data-tp-best class="manual-tag"
-                          style="background:#0e8345;color:#fff">最优</span>
-                      </template>
-                    </Column>
-                  </DataTable>
-                </div>
-
-                <!-- 净值趋势 + 止盈点标记（五十三轮）：复权净值线上叠当前
-                     选中策略的止盈日三角标记，切策略/窗口联动、点上表行同选 -->
-                <div style="margin: 2px 0 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-                  <span class="dc-label" style="font-weight: 600; margin: 0">净值趋势与止盈点</span>
-                  <span style="display: inline-flex">
-                    <button type="button" class="src-seg-btn" data-tp-chart-wk="w10"
-                      :class="tpChartWk === 'w10' ? 'active' : ''"
-                      @click="tpChartWk = 'w10'">近10年</button>
-                    <button type="button" class="src-seg-btn" data-tp-chart-wk="full"
-                      :class="tpChartWk === 'full' ? 'active' : ''"
-                      @click="tpChartWk = 'full'">全史</button>
-                  </span>
-                  <select class="plan-tp-select" v-model="tpChartKey"
-                    aria-label="止盈策略"
-                    :title="`在净值曲线上展示「${tpCompare.body.strategies.find(s => s.key === tpChartKey)?.label}」各轮止盈点`">
-                    <option v-for="s in tpCompare.body.strategies" :key="s.key"
-                      :value="s.key">{{ s.label }}</option>
-                  </select>
-                  <span class="dc-hint">三角 = 该策略止盈日（悬停看持有天数/浮盈/落袋）· 点对比表行也可切换</span>
-                </div>
-                <div ref="tpChartEl" class="dca-nav-chart" data-tp-chart
-                  style="width: 100%; height: 320px"></div>
-                <p class="note" data-tp-chart-note style="margin: 4px 0 0">
-                  当前查看：{{ tpChartWk === 'w10' ? '近10年' : '全史' }} ·
-                  {{ tpCompare.body.strategies.find(s => s.key === tpChartKey)?.label }}
-                  · {{ (tpCompare.body.windows[tpChartWk].rows[tpChartKey]?.exits || []).length }} 个止盈点<template v-if="tpPartialsCount">（其中部分止盈 {{ tpPartialsCount }} 次）</template>
-                  （不止盈策略无标记；净值曲线 = 回测复权口径，与止盈点同刻度可直读；红▲=清仓轮、橙△=部分止盈）
-                </p>
-                <p class="note" data-tp-note style="margin: 0">{{ tpCompareNote }}</p>
-              </div>
-              <div class="card" data-tp-compare-down style="padding: 14px 16px; margin: 12px 0"
-                v-else-if="tpCompare.status === 'down'">
-                <p class="note" style="margin: 0">止盈策略对比暂不可用：{{ tpCompare.detail }} · 稍后重试即可恢复（不阻断计划页其余功能）</p>
-              </div>
-
+              <!-- ===== 弹窗（PrimeVue Dialog 挂 body，声明位置不影响呈现；放在页根
+                   是为了让「设置计划」「净值走势」在计划 loading/down 时同样可用） ===== -->
               <!-- 手动添加定投记录弹窗（三十九轮） -->
               <Dialog v-model:visible="dcaManualVisible" modal header="手动添加定投记录"
                 :style="{ width: '420px' }">
@@ -5951,61 +6152,6 @@ watch(
                 </div>
               </Dialog>
 
-              <!-- 止盈记录 -->
-              <div class="card" style="padding: 14px 16px 18px; margin: 12px 0" v-if="(dcaPlan.body.tps || []).length">
-                <h3 class="h2" style="margin: 0 0 8px">止盈记录<span class="dc-hint" style="margin-left: 6px">已达 {{ pct0(dcaPlanTp) }} 止盈线的轮次</span></h3>
-                <DataTable :value="dcaPlan.body.tps" paginator :rows="8" dataKey="date"
-                  stripedRows size="small">
-                  <Column field="date" header="止盈日" style="width: 110px">
-                    <template #body="{ data }"><span class="mono">{{ data.date }}</span></template>
-                  </Column>
-                  <Column field="round_days" header="轮内天数" style="width: 100px" bodyClass="num-col" />
-                  <Column field="invested" header="轮投入" style="width: 120px" bodyClass="num-col">
-                    <template #body="{ data }">{{ fmt(data.invested) }} 元</template>
-                  </Column>
-                  <Column field="net_profit" header="净落袋" bodyClass="num-col">
-                    <template #body="{ data }"><span :class="data.net_profit >= 0 ? 'chg-up' : 'chg-down'">{{ fmt(Math.round(data.net_profit)) }} 元</span></template>
-                  </Column>
-                  <Column field="profit" header="止盈收益率" style="width: 120px" bodyClass="num-col">
-                    <template #body="{ data }">{{ pct1(data.profit) }}</template>
-                  </Column>
-                </DataTable>
-              </div>
-
-              <!-- 历史模拟参考 -->
-              <div class="card" style="padding: 14px 16px 18px; margin: 12px 0" v-if="dcaPlan.body.reference">
-                <h3 class="h2" style="margin: 0 0 8px">历史模拟参考<span class="dc-hint" style="margin-left: 6px">该基金全史窗口跑同策略（{{ dcaModeLabelOf(dcaPlanMethod) }} · 止盈 {{ pct0(dcaPlanTp) }} · {{ dcaPlan.body.reference.months }} 个月）</span></h3>
-                <div class="dc-grid" style="grid-template-columns: repeat(6, 1fr)">
-                  <div class="dc-item">
-                    <div class="dc-label">止盈轮次<span class="dc-hint">全史窗口</span></div>
-                    <div class="dc-value">{{ dcaPlan.body.reference.rounds ?? '—' }}</div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label">平均止盈间隔<span class="dc-hint">同费率口径</span></div>
-                    <div class="dc-value">{{ dcaPlan.body.reference.gap_avg_days != null ? '≈' + (dcaPlan.body.reference.gap_avg_days / 30.44).toFixed(1) + ' 月/轮' : '—' }}</div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label" title="历史回测口径的「止盈轮均月投入」：全史已完成止盈轮次中每轮「轮内总投入 ÷ 轮内月数」的月均投入金额（回测基础 1,000 元/月）">止盈轮均月投入<span class="dc-hint">历史 · ÷1,000 元</span></div>
-                    <div class="dc-value"><span v-if="dcaPlan.body.reference.avg_round_monthly != null">{{ fmt(dcaPlan.body.reference.avg_round_monthly) }} 元<span class="dc-hint">（{{ (dcaPlan.body.reference.avg_round_monthly / 1000).toFixed(2) }}×）</span></span><span v-else>—</span></div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label">总收益率<span class="dc-hint">全史止盈重来</span></div>
-                    <div class="dc-value"><span v-if="dcaPlan.body.reference.profit_rate != null"
-                      :class="dcaPlan.body.reference.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(dcaPlan.body.reference.profit_rate) }}</span><span v-else>—</span></div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label">年化 XIRR<span class="dc-hint">全史资金加权</span></div>
-                    <div class="dc-value"><span v-if="dcaPlan.body.reference.xirr != null"
-                      :class="dcaPlan.body.reference.xirr >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(dcaPlan.body.reference.xirr) }}</span><span v-else>—</span></div>
-                  </div>
-                  <div class="dc-item">
-                    <div class="dc-label">已落袋收益<span class="dc-hint">不含当前持仓</span></div>
-                    <div class="dc-value">{{ dcaPlan.body.reference.realized != null ? fmt(Math.round(dcaPlan.body.reference.realized)) + ' 元' : '—' }}</div>
-                  </div>
-                </div>
-                <p class="note" style="margin: 10px 0 0">历史模拟的窗口是基金全史（{{ dcaPlan.body.window.start }} 起），与你的计划窗口（{{ dcaPlanStart }} 起）不同——过去的表现不代表这份计划未来的结果，历史统计不构成任何操作建议。</p>
-              </div>
-
               <!-- 净值走势弹窗（四十三轮：单位/累计/回测复权三线） -->
               <Dialog v-model:visible="dcaNavChartVisible" modal
                 :header="`净值历史走势 · ${dcaPlanCode} ${dcaPlan.body?.fund?.name || ''}`"
@@ -6028,7 +6174,7 @@ watch(
                   </template>
                 </div>
               </Dialog>
-            </template>
+            </div>
           </template>
 
           <!-- ===== BOLL 梯度回测（数据子页：/data/boll-ladder；下轨梯买 +
@@ -8199,5 +8345,169 @@ body {
   .p-dialog table { min-width: 680px; }
   .dca-scatter-chart { height: 430px !important; }
   .dca-matrix-wrap .dca-matrix { min-width: 560px; }
+}
+
+/* ===== 定投计划页版式重排（2026-12-24 六十一轮）：四层分区——①页头 ②计划参数条
+   ③计划实况（本期行动·当前这一轮·记录·规则口径）④历史参考（模拟参考·策略对比）。
+   只管版式：类名统一 ps- 前缀并限定在 .dca-plan-page 下，不动其他页共用的
+   .dc-* / .card / .src-seg-btn 规则。页根声明 container-type，窄容器用容器查询
+   折行（侧栏折叠也会改变内容宽，比视口媒体查询贴切） ===== */
+.dca-plan-page { container-type: inline-size; display: flex; flex-direction: column; gap: 12px; }
+.dca-plan-page .mono { font-variant-numeric: tabular-nums; }
+
+/* ① 页头：标题下一行计划摘要；右侧三个页级操作（「设置计划」为主按钮） */
+.dca-plan-page .ps-head { flex-wrap: wrap; align-items: center; row-gap: 12px; margin-bottom: 6px; }
+.dca-plan-page .ps-head .h1 { min-width: 0; }
+.ps-summary { display: block; margin-top: 6px; font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--fg-2); }
+
+/* ② 计划参数条：三个速调项以竖线分隔，各为「标签 / 控件 / 一句说明」三行等高；
+   右端贴数据截至日。网格排布（不用 flex 换行——内容宽 ~800px 时会把第三项
+   挤到下一行并留一块空格子） */
+.dca-plan-page .ps-params { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; padding: 0; }
+.ps-param { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 20px; border-right: 1px solid var(--card-border-color); }
+.ps-param:first-child { padding-left: 16px; }
+.ps-param-label { font-size: 12px; line-height: 1.2; color: var(--fg-2); }
+.ps-param-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 34px; }
+.ps-unit, .ps-param-eq { font-size: 12px; white-space: nowrap; color: var(--fg-2); }
+.ps-param-desc { font-size: 12px; line-height: 1.5; color: #6f6f6f; }
+.ps-params-meta { align-self: center; padding: 0 16px 0 20px; font-size: 12px; white-space: nowrap; color: #6f6f6f; }
+/* 参数条内三个控件统一高度与描边（Carbon 输入框：1px #8D8D8D、方角） */
+.dca-plan-page .ps-input, .dca-plan-page .ps-param .p-inputnumber-input {
+  height: 34px; padding: 0 10px; font-size: 14px; font-variant-numeric: tabular-nums;
+  border: 1px solid #8d8d8d; border-radius: 2px; background: #fff; color: var(--fg);
+  font-family: inherit;
+}
+.dca-plan-page .ps-input:hover, .dca-plan-page .ps-param .p-inputnumber-input:hover { border-color: #161616; }
+.dca-plan-page .ps-input:focus, .dca-plan-page .ps-param .p-inputnumber-input:focus { outline: 2px solid var(--accent); outline-offset: -2px; border-color: var(--accent); }
+.dca-plan-page .ps-input:disabled { background: #f4f4f4; color: var(--fg-3); cursor: not-allowed; }
+.dca-plan-page input.ps-input { width: 104px; }
+.dca-plan-page input.ps-input::-webkit-outer-spin-button,
+.dca-plan-page input.ps-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.dca-plan-page input.ps-input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+.dca-plan-page select.ps-input { min-width: 88px; max-width: 260px; padding-right: 28px; cursor: pointer; text-overflow: ellipsis; }
+.dca-plan-page .ps-param .p-inputnumber { width: 112px; }
+.dca-plan-page .ps-param .p-inputnumber-input { width: 100%; }
+
+/* 操作反馈：Carbon 行内通知（白底 + 左 4px 状态条；失败为 #FFF1F1 底 + 红条） */
+.dca-plan-page .note.ps-status { margin: 0; padding: 10px 14px; font-size: 13px; line-height: 1.5; color: var(--fg); background: #fff; border: 1px solid var(--card-border-color); border-left: 4px solid #198038; }
+.dca-plan-page .note.ps-status.err { background: #fff1f1; border-color: var(--dot-down); color: #a2191f; }
+.dca-plan-page .ps-state { padding: 22px 18px; }
+.dca-plan-page .ps-state .note { margin: 0; font-size: 13px; }
+
+/* 分区标题：灰底细线之上的小节名，右侧一句定位说明 */
+.ps-zone { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.ps-zone-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; padding-bottom: 8px; border-bottom: 1px solid var(--card-border-color); }
+.ps-zone-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-2); }
+.ps-zone-desc { font-size: 12px; color: #6f6f6f; }
+
+/* 卡片统一「标题栏 + 内容」两段式；表格卡内容贴边，表注放卡脚 */
+.dca-plan-page .ps-card { padding: 0; }
+.ps-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-height: 48px; padding: 10px 16px; border-bottom: 1px solid var(--card-border-color); }
+.ps-card-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--fg); }
+.ps-card-meta { margin-left: 10px; font-size: 12px; font-weight: 400; color: #6f6f6f; }
+.ps-card-body { padding: 16px; }
+.dca-plan-page .ps-table-wrap { padding: 0; }
+/* 贴边表格首末列对齐卡片标题栏文字（16px），表头与表体同一左缘 */
+.dca-plan-page .ps-table-wrap .p-datatable-thead > tr > th:first-child,
+.dca-plan-page .ps-table-wrap .p-datatable-tbody > tr > td:first-child { padding-left: 16px; }
+.dca-plan-page .ps-table-wrap .p-datatable-thead > tr > th:last-child,
+.dca-plan-page .ps-table-wrap .p-datatable-tbody > tr > td:last-child { padding-right: 16px; }
+.ps-card-foot { padding: 10px 16px 12px; }
+.dca-plan-page .ps-card-foot .note { margin: 0; font-size: 13px; line-height: 1.65; }
+.ps-subhead { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; font-weight: 600; color: var(--fg); }
+.ps-btn { flex: none; height: 32px; padding: 0 14px; font: inherit; font-size: 13px; border: 1px solid var(--btn-border-color); border-radius: 0; background: var(--btn-bg); color: var(--btn-fg); cursor: pointer; white-space: nowrap; }
+.ps-btn:hover { background: var(--btn-hover-bg); }
+
+/* 指标格：标签（单行）→ 数值（同一基线）→ 灰字说明，格间不再因说明长短错位 */
+.dca-plan-page .ps-cells { margin-top: 0; gap: 16px 24px; }
+.dca-plan-page .ps-cells-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dca-plan-page .ps-cells-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 780px; }
+.dca-plan-page .ps-cells-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px 20px; }
+.ps-cell { min-width: 0; }
+.dca-plan-page .ps-cell .dc-label { display: flex; align-items: baseline; gap: 8px; color: var(--fg-2); line-height: 1.4; white-space: nowrap; }
+.dca-plan-page .ps-cell .dc-value { margin-top: 4px; font-size: 18px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ps-date { font-size: 12px; font-weight: 400; color: #6f6f6f; }
+/* 说明行用 gray-60（白底 5.0:1）：#A8A8A8 只留给占位与禁用态，不用于要读的小字 */
+.ps-hint { margin-top: 4px; font-size: 12px; line-height: 1.45; color: #6f6f6f; }
+.ps-hint .mono { color: var(--fg-2); }
+.ps-hint--inline { margin-top: 0; }
+.dca-plan-page .ps-cell-key .dc-value { color: var(--accent); }
+/* 成句的说明按正文排（≥13px，行动指引 14px）；12px 只用于标签与单行提示 */
+.dca-plan-page .note.ps-guide { margin: 14px 0 0; padding: 10px 14px; font-size: 14px; line-height: 1.7; color: var(--fg-2); background: #f4f4f4; }
+.ps-anchors { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--card-border-color); }
+.dca-plan-page .ps-anchors .dc-value { font-size: 16px; }
+
+/* 当前这一轮：左侧浮盈主数 + 距止盈线进度刻度，右侧 4×2 指标格 */
+.ps-round-body { display: flex; align-items: stretch; gap: 24px; }
+.ps-hero { flex: 0 0 240px; padding-right: 24px; border-right: 1px solid var(--card-border-color); }
+.dca-plan-page .ps-hero .dc-value { margin-top: 6px; font-size: 40px; line-height: 1.1; }
+.dca-plan-page .ps-hero .chg-up { color: var(--dot-down); }   /* 红涨（同 .dca-matrix 口径） */
+.dca-plan-page .ps-hero .chg-down { color: var(--dot-up); }   /* 绿跌 */
+.dca-plan-page .ps-hero .ps-na { font-size: 20px; font-weight: 400; color: var(--fg-3); }   /* 无持仓占位：40px 的「—」像一条粗线 */
+.dca-plan-page .ps-round-body .ps-cells { flex: 1 1 0; min-width: 0; }
+.ps-tp-track { position: relative; height: 6px; margin-top: 14px; background: var(--bar-track); }
+.ps-tp-fill { display: block; width: 100%; height: 100%; background: var(--accent); transform: scaleX(var(--tp-p, 0)); transform-origin: left center; transition: transform .3s ease; }
+.ps-tp-ends { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: #6f6f6f; }
+
+/* 规则与口径：原生 details，默认折叠；箭头用 CSS 画（不引入图标字符） */
+.ps-rules { background: var(--card-bg); border: 1px solid var(--card-border-color); border-radius: var(--card-radius); }
+.ps-rules-summary { display: flex; align-items: center; gap: 8px; padding: 11px 16px; font-size: 13px; font-weight: 600; color: var(--fg-2); cursor: pointer; list-style: none; }
+.ps-rules-summary::-webkit-details-marker { display: none; }
+.ps-rules-summary::before { content: ''; flex: none; width: 6px; height: 6px; margin-left: 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
+.ps-rules-summary:hover { color: var(--fg); background: var(--nav-hover-bg); }
+.ps-rules[open] .ps-rules-summary { border-bottom: 1px solid var(--card-border-color); }
+.ps-rules[open] .ps-rules-summary::before { transform: rotate(45deg); }
+.ps-rules-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; margin: 0; padding: 12px 16px 14px; font-size: 13px; line-height: 1.7; }
+.ps-rules-list dt { color: var(--fg-2); }
+.ps-rules-list dd { margin: 0; color: var(--fg); }
+
+/* 止盈策略对比：结论前置为行内提示；策略定义默认折叠；双窗口表并排 */
+.ps-conclusion { margin: 0; padding: 10px 14px; font-size: 13px; line-height: 1.6; color: var(--fg); background: #edf5ff; border-left: 4px solid var(--accent); }
+.ps-details { margin-top: 10px; font-size: 13px; }
+.ps-details summary { color: var(--accent); cursor: pointer; }
+.ps-details summary:hover { text-decoration: underline; }
+.dca-plan-page .ps-details .note { margin: 8px 0 0; font-size: 13px; line-height: 1.7; }
+.ps-tp-tables { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; margin-top: 14px; }
+.ps-tp-window { min-width: 0; }
+.ps-tp-window .ps-subhead { margin-bottom: 6px; }
+.ps-tp-window .ps-subhead .ps-hint { margin-top: 0; font-weight: 400; }
+.dca-plan-page .num-col { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dca-plan-page .ps-tp-table .p-datatable-thead > tr > th { padding: 8px 10px; font-size: 12px; }
+.dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+.dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td:first-child { min-width: 150px; white-space: normal; }
+.dca-plan-page .ps-tp-table .p-datatable-tbody > tr { cursor: pointer; }
+.dca-plan-page .ps-col-em { font-weight: 600; color: var(--fg); }
+.dca-plan-page .ps-tp-table tr.ps-row-best > td { background: #f3f9ea; }
+.dca-plan-page .ps-tp-table tr.ps-row-active > td { background: #eaf1fb; }
+.dca-plan-page .ps-tp-table tr.ps-row-active > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.dca-plan-page .ps-best-tag { margin-left: 0; background: #0e8345; border-color: #0e8345; color: #fff; }
+.ps-chart-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--card-border-color); }
+.dca-plan-page .ps-chart-tools .src-seg-btn { min-width: 64px; height: 32px; }
+.ps-chart-tools .ps-hint { margin-top: 0; }
+.dca-plan-page .ps-tp-chart { width: 100%; height: 360px; margin-top: 10px; }
+.dca-plan-page .note.ps-chart-note { margin: 6px 0 0; font-size: 13px; line-height: 1.65; }
+
+/* 窄容器折行（按页根内容宽）：对比表先叠放（每表约需 500px 才放得下 7 列）；
+   1060 起参数条收起右侧数据日为整行；860 起当前轮上下排；560 起单列 */
+@container (max-width: 1060px) {
+  .ps-tp-tables { grid-template-columns: 1fr; }
+  .dca-plan-page .ps-cells-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dca-plan-page .ps-params { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ps-param:nth-child(3) { border-right: 0; }
+  .ps-params-meta { grid-column: 1 / -1; padding: 8px 16px; border-top: 1px solid var(--card-border-color); }
+}
+@container (max-width: 860px) {
+  .ps-round-body { flex-direction: column; gap: 16px; }
+  .ps-hero { flex: none; padding: 0 0 16px; border-right: 0; border-bottom: 1px solid var(--card-border-color); }
+  .dca-plan-page .ps-cells-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 560px) {
+  .dca-plan-page .ps-params { grid-template-columns: 1fr; }
+  .ps-param { padding-left: 16px; border-right: 0; border-bottom: 1px solid var(--card-border-color); }
+  .ps-param:nth-child(3) { border-bottom: 0; }   /* 紧随其后的数据日行自带上边线 */
+  .dca-plan-page .ps-cells-3 { grid-template-columns: 1fr; max-width: none; }
+  .dca-plan-page .ps-cells-4, .dca-plan-page .ps-cells-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td:first-child { min-width: 124px; }
+  .ps-card-body { padding: 14px 12px; }
 }
 </style>

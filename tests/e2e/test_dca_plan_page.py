@@ -51,6 +51,24 @@
   清除；填 6（>5%）校验拦截不发请求；卡头费率文案随落库值切换。
 - E2E-536 P1 买入记录卡头生效申购费率（2026-12-23 六十轮）：自定义/零费率/
   类型近似三态文案，点费率打开设置弹窗，旧后端无字段不显示。
+- E2E-537 P0 版式四层分区与任务顺序（2026-12-24 六十一轮）：页头 → 计划参数条
+  （基础金额/期望月投/止盈点三个速调控件在条内）→「计划实况」（本期行动 →
+  当前这一轮 → 每期买入记录 → 止盈记录 → 规则口径）→「历史参考」（历史模拟
+  参考 → 止盈策略对比）的 DOM 与视觉顺序；页头三个页级按钮。
+- E2E-538 P1 当前浮盈主数与距止盈线进度条（六十一轮）：进度 = 浮盈 ÷ 止盈线
+  钳制 0~100%（+5% / 线 20% → 25%；浮亏 → 0%；无持仓不渲染进度条）。
+- E2E-539 P1 对比表行高亮与净值图联动（六十一轮）：「最优」行淡绿底；当前图
+  所选行（窗口 + 策略同时匹配）高亮，点另一窗口的表行后高亮跟随切换。
+- E2E-540 P0 计划接口降级不再空白（六十一轮）：后端回 {status:'down', detail}
+  → 降级卡显示 detail；网关 502 非 JSON → 异常降级卡；两种降级下「设置计划」
+  「净值走势」弹窗仍可打开（弹窗移到页根）。
+- E2E-541 P1 表格分页器按需显示 + 说明默认折叠（六十一轮）：买入记录 ≤12 行、
+  止盈记录 ≤8 行不出分页器，超出行数才出；规则口径与策略说明两个 details
+  默认折叠、点击可展开。
+- E2E-542 P1 窄容器折行（六十一轮，容器查询）：宽容器对比表并排、当前轮左右
+  排；内容宽 ≤1060 对比表上下叠放；≤860 当前轮上下排；手机宽无横向溢出。
+- E2E-543 P1 止盈策略对比加载占位（六十一轮）：对比请求未回包期间显示
+  「正在加载止盈策略对比…」（生产实测约 4 秒才回），回包后占位消失、卡片就位。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -1543,3 +1561,344 @@ class TestDcaTpCompareCard:
             "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 0"
             " && window.__tpCompareChart?.getOption()?.series[2]?.data?.length === 0",
             timeout=5_000)
+
+
+# ===== 六十一轮（2026-12-24）：版式重排——四层分区 / 止盈进度条 / 对比表行高亮 /
+# 降级卡与页根弹窗 / 分页器按需显示 / 容器查询折行 =====
+
+def _precedes(page, a, b):
+    """选择器 a 命中的首个元素在 DOM 顺序上是否先于 b（同在页内才可比）。"""
+    return page.evaluate(
+        "([a, b]) => { const x = document.querySelector(a),"
+        " y = document.querySelector(b);"
+        " return !!x && !!y"
+        " && !!(x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING) }",
+        [a, b])
+
+
+# 分页用例追加的 9 个买入日（原夹具 4 行 + 9 行 = 13 行）
+_EXTRA_BUY_DATES = ["2027-06-10", "2027-07-12", "2027-08-10", "2027-09-10",
+                    "2027-10-12", "2027-11-10", "2027-12-10", "2028-01-10",
+                    "2028-02-10"]
+
+
+def _top(page, selector):
+    box = page.locator(selector).first.bounding_box()
+    assert box, f"{selector} 未渲染"
+    return box["y"]
+
+
+class TestDcaPlanLayout:
+    def test_four_layer_zones_in_task_order(self, servers, page, mock_plan_full,
+                                            mock_tp_compare):
+        """E2E-537：页头 → 计划参数条 → 计划实况（行动·当前轮·买入·止盈·口径）
+        → 历史参考（模拟参考·策略对比）。三个速调控件收进参数条；页头只剩标题
+        与三个页级按钮；止盈记录紧跟买入记录、排在策略对比之前。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        root = page.locator(".dca-plan-page")
+        expect(root).to_be_visible()
+
+        # 四层：DOM 顺序与视觉顺序一致
+        layers = [".ps-head", "[data-plan-params]",
+                  '[data-plan-zone="live"]', '[data-plan-zone="ref"]']
+        for a, b in zip(layers, layers[1:]):
+            assert _precedes(page, a, b), f"{a} 应先于 {b}"
+            assert _top(page, a) < _top(page, b), f"{a} 应在 {b} 上方"
+        # 实况区内：行动 → 当前轮 → 买入记录 → 止盈记录 → 规则口径
+        live = ['[data-plan-action]', '[data-plan-round]', '[data-plan-buys]',
+                '[data-plan-tps]', '[data-plan-rules]']
+        for a, b in zip(live, live[1:]):
+            assert _precedes(page, a, b), f"{a} 应先于 {b}"
+            assert _top(page, a) < _top(page, b), f"{a} 应在 {b} 上方"
+        # 参考区内：模拟参考 → 策略对比；止盈记录在策略对比之前（改版前被夹在中间）
+        assert _precedes(page, "[data-plan-ref]", "[data-tp-compare]")
+        assert _top(page, "[data-plan-tps]") < _top(page, "[data-plan-ref]")
+        assert _top(page, "[data-plan-ref]") < _top(page, "[data-tp-compare]")
+
+        # 三个速调控件都在参数条内；页头是标题 + 三个页级按钮
+        params = page.locator("[data-plan-params]")
+        expect(params.get_by_label("止盈点")).to_be_visible()
+        expect(params.get_by_role("spinbutton", name="每期基础金额")).to_be_visible()
+        expect(params.get_by_role("spinbutton", name="期望月投")).to_be_visible()
+        head = page.locator(".ps-head")
+        expect(head.get_by_role("button", name="净值走势")).to_be_visible()
+        expect(head.get_by_role("button", name="运行回测")).to_be_visible()
+        expect(head.get_by_role("button", name="设置计划")).to_have_class(
+            re.compile(r"\bbtn-primary\b"))
+        expect(head.get_by_role("button")).to_have_count(3)
+        expect(head.locator("input, select")).to_have_count(0)
+        # 计划摘要仍属于标题（基金、每月几号、起投日）
+        expect(head.get_by_role("heading", name="我的定投计划")).to_contain_text(
+            "000311 景顺长城沪深300指数增强A")
+        expect(head.get_by_role("heading", name="我的定投计划")).to_contain_text(
+            "每月 10 号")
+
+    def test_tp_progress_track_follows_profit_and_line(self, servers, page):
+        """E2E-538：进度条填充比例 = 当前浮盈 ÷ 止盈线，钳制 0~100%；只画既有
+        两个数字的刻度，不改口径；无持仓不渲染。"""
+        _, frontend_port = servers
+        state = {"profit_rate": 0.05, "tp": 0.20}
+
+        def plan_handler(route):
+            b = _plan_body()
+            b["state"]["profit_rate"] = state["profit_rate"]
+            b["plan"]["tp"] = state["tp"]
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        hero = page.locator("[data-plan-round] .ps-hero")
+        # 填充比例写在自定义属性 --tp-p（0~1）上，经 scaleX 绘制（过渡不触发布局）
+        fill = hero.locator(".ps-tp-fill")
+
+        def ratio():
+            return fill.evaluate("e => parseFloat(e.style.getPropertyValue('--tp-p'))")
+
+        # +5% / 线 20% → 25%
+        _open_plan(page, frontend_port)
+        expect(hero.locator(".dc-value")).to_have_text("+5.000%")
+        expect(fill).to_have_css("transform", re.compile(r"^matrix\("))
+        got = ratio()
+        assert abs(got - 0.25) < 1e-9, got
+        assert "20%" in hero.locator(".ps-tp-ends").inner_text()
+        # 浮亏 → 钳到 0（不是负数）
+        state["profit_rate"] = -0.0072
+        _open_plan(page, frontend_port)
+        expect(hero.locator(".dc-value")).to_have_text("-0.720%")
+        assert ratio() == 0
+        # 12.3456% / 线 20% → 61.728%
+        state["profit_rate"] = 0.123456
+        _open_plan(page, frontend_port)
+        expect(hero.locator(".dc-value")).to_have_text("+12.346%")
+        got = ratio()
+        assert abs(got - 0.61728) < 1e-9, got
+        # 已越线 → 钳到 100%
+        state["profit_rate"] = 0.35
+        _open_plan(page, frontend_port)
+        assert ratio() == 1
+        # 无持仓（首期未扣款）→ 不渲染进度条，占位「—」
+        state["profit_rate"] = None
+        _open_plan(page, frontend_port)
+        expect(hero.locator(".dc-value")).to_have_text("—")
+        expect(page.locator(".ps-tp-track")).to_have_count(0)
+
+    def test_tp_compare_row_highlight_follows_chart(self, servers, page,
+                                                    mock_plan, mock_tp_compare):
+        """E2E-539：默认图看「近10年 · 固定 30% 止盈」→ 近10年表该行高亮、全史表
+        无高亮；点全史表某行 → 高亮切到全史表该行、近10年表清空；「最优」行带
+        最优样式（近10年 1 行、全史 2 行）。"""
+        _, frontend_port = servers
+        # 净值序列桩（工作日净值）——图表要等 /navs 就绪才渲染
+        navs = []
+        d = datetime.date(2016, 12, 5)
+        i = 0
+        while d <= datetime.date(2026, 12, 4):
+            if d.weekday() < 5:
+                navs.append({"date": d.isoformat(), "unit_nav": round(1 + i * 0.001, 4),
+                             "accum_nav": round(1.05 + i * 0.0012, 4), "pct_chg": 0.1,
+                             "unit_money": None, "source": "em"})
+                i += 1
+            d += datetime.timedelta(days=1)
+        page.route("**/api/funds/000311/navs*",
+                   lambda r: r.fulfill(status=200, content_type="application/json",
+                                       body=json.dumps({"status": "up", "code": "000311",
+                                                        "count": len(navs), "navs": navs,
+                                                        "risk": None})))
+        _open_plan(page, frontend_port)
+        expect(page.locator("[data-tp-chart] canvas").first).to_be_visible(timeout=5_000)
+        tables = page.locator("[data-tp-compare] table")
+        w10, full = tables.nth(0), tables.nth(1)
+        active = "tr.ps-row-active"
+        expect(w10.locator(active)).to_have_count(1)
+        expect(w10.locator(active)).to_contain_text("固定 30% 止盈")
+        expect(full.locator(active)).to_have_count(0)
+        expect(w10.locator("tr.ps-row-best")).to_have_count(1)
+        expect(full.locator("tr.ps-row-best")).to_have_count(2)
+        # 行高亮不改变「最优」标记与行数
+        expect(page.locator("[data-tp-best]")).to_have_count(3)
+        expect(full.locator("tbody tr")).to_have_count(18)
+
+        # 点全史表「移动(激活20%/回撤10pp)」（全史窗口桩里 1 个清仓止盈点）→ 高亮切换
+        full.locator("tbody tr", has_text="移动(激活20%/回撤10pp)").first.click()
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 1",
+            timeout=5_000)
+        expect(w10.locator(active)).to_have_count(0)
+        expect(full.locator(active)).to_have_count(1)
+        expect(full.locator(active)).to_contain_text("移动(激活20%/回撤10pp)")
+        # 该行不是全史最优：只有高亮、没有最优样式
+        expect(full.locator("tr.ps-row-best.ps-row-active")).to_have_count(0)
+        # 再点全史表的最优行「移动(激活25%/回撤15pp)」（桩里无止盈点）→ 两个样式类并存
+        full.locator("tbody tr", has_text="移动(激活25%/回撤15pp)").first.click()
+        page.wait_for_function(
+            "window.__tpCompareChart?.getOption()?.series[1]?.data?.length === 0",
+            timeout=5_000)
+        expect(full.locator("tr.ps-row-best.ps-row-active")).to_have_count(1)
+        expect(full.locator(active)).to_contain_text("移动(激活25%/回撤15pp)")
+
+    def test_plan_down_payload_renders_card_and_dialogs_work(self, servers, page):
+        """E2E-540：后端降级契约「始终 200」——计划接口回 {status:'down', detail}
+        时显示降级卡（改版前页头下一片空白）；网关 502 回非 JSON 时显示异常降级
+        卡。两种降级下「设置计划」「净值走势」都能打开（弹窗移到页根）。"""
+        _, frontend_port = servers
+        mode = {"kind": "payload"}
+        navs = [{"date": "2024-01-02", "unit_nav": 1.0, "accum_nav": 1.0,
+                 "pct_chg": 0.0, "unit_money": None, "source": "em"}]
+
+        def plan_handler(route):
+            if mode["kind"] == "payload":
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "down",
+                                               "detail": "pg unreachable"}))
+            else:
+                route.fulfill(status=502, content_type="text/html",
+                              body="<html>bad gateway</html>")
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        page.route("**/api/funds/*/navs*",
+                   lambda r: r.fulfill(status=200, content_type="application/json",
+                                       body=json.dumps({"status": "up", "count": 1,
+                                                        "navs": navs, "risk": None})))
+
+        _open_plan(page, frontend_port)
+        down = page.locator("[data-plan-down]")
+        expect(down).to_be_visible()
+        expect(down).to_contain_text("pg unreachable")
+        expect(page.locator("[data-plan-action]")).to_have_count(0)   # 正常态卡片不渲染
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        expect(dlg).to_be_visible()
+        dlg.get_by_role("button", name="取消").click()
+        expect(dlg).to_be_hidden()
+        page.get_by_role("button", name="净值走势").click()
+        expect(page.get_by_role("dialog", name=re.compile("净值历史走势"))
+               ).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("dialog", name=re.compile("净值历史走势"))
+               ).to_be_hidden()
+
+        # 网关 502 + 非 JSON：apiJson 抛错 → 异常降级卡（无 data-plan-down 标记）
+        mode["kind"] = "gateway"
+        page.goto(f"http://127.0.0.1:{frontend_port}/data/dca-plan")
+        expect(page.locator(".dca-plan-page .ps-state").first
+               ).to_contain_text("服务返回异常（HTTP 502", timeout=10_000)
+        expect(page.locator("[data-plan-down]")).to_have_count(0)
+        expect(page.locator("[data-plan-action]")).to_have_count(0)
+
+    def test_paginator_on_demand_and_collapsed_notes(self, servers, page,
+                                                     mock_plan_full,
+                                                     mock_tp_compare):
+        """E2E-541：买入记录 4 行、止盈记录 1 行 → 两张表都不出分页器；买入记录
+        13 行 → 出分页器。规则口径与策略说明默认折叠，点开可见全文。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        buys = page.locator("[data-plan-buys]")
+        expect(buys.locator("tbody tr")).to_have_count(4)
+        assert len(_plan_body()["buys"]) + len(_EXTRA_BUY_DATES) == 13
+        expect(buys.locator(".p-paginator")).to_have_count(0)
+        expect(page.locator("[data-plan-tps] .p-paginator")).to_have_count(0)
+
+        rules = page.locator("[data-plan-rules]")
+        expect(rules).not_to_have_attribute("open", "")
+        expect(rules.locator("dl")).not_to_be_visible()
+        rules.locator("summary").click()
+        expect(rules).to_have_attribute("open", "")
+        expect(rules.locator("dt")).to_have_count(6)
+        expect(rules).to_contain_text("= 基础金额 × 当日倍数")
+        expect(rules).to_contain_text("浮盈达止盈线 20% 当日全仓止盈")
+        expect(rules).to_contain_text("净值数据截至 2027-04-30")
+        # 策略对比：结论常显，策略定义默认折叠
+        tp = page.locator("[data-tp-compare]")
+        expect(tp.locator("[data-tp-note]")).to_be_visible()
+        details = tp.locator("details")
+        expect(details).not_to_have_attribute("open", "")
+        details.locator("summary").click()
+        expect(details.locator("p.note")).to_be_visible()
+        expect(details).to_contain_text("移动止盈 = 当轮浮盈峰值")
+
+        # 买入记录超过一页（12 行）→ 分页器出现
+        def many_handler(route):
+            b = _plan_body()
+            # 原 4 行 + 9 行 = 13 行（跨过一页 12 行）；日期均为合法交易日写法
+            extra = [{"date": d, "nav": 2.6, "mult": 1.0, "amount": 1000.0,
+                      "shares": 384.2} for d in _EXTRA_BUY_DATES]
+            b["buys"] = sorted(b["buys"] + extra, key=lambda x: x["date"])
+            b["window"]["end"] = _EXTRA_BUY_DATES[-1]
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.unroute("**/api/funds/dca/plan*")
+        page.route("**/api/funds/dca/plan*", many_handler)
+        page.get_by_role("button", name="金融危机史").click()
+        page.get_by_role("button", name="定投计划").click()
+        expect(page.get_by_role("heading", name="我的定投计划")).to_be_visible()
+        buys = page.locator("[data-plan-buys]")
+        expect(buys.locator("tbody tr")).to_have_count(12)
+        expect(buys.locator(".p-paginator")).to_have_count(1)
+
+    def test_responsive_breakpoints_by_container_width(self, servers, page,
+                                                       mock_plan_full,
+                                                       mock_tp_compare):
+        """E2E-542：容器查询按页根内容宽折行——1600 宽（内容宽 1304）对比表并排、
+        当前轮左右排；1280 宽（内容宽 984）对比表上下叠放、当前轮仍左右排；
+        1100 宽（内容宽 804）当前轮上下排；390 宽（手机）单列且无横向溢出。"""
+        _, frontend_port = servers
+        page.set_viewport_size({"width": 1600, "height": 900})
+        _open_plan(page, frontend_port)
+        tables = page.locator("[data-tp-compare] table")
+        expect(tables).to_have_count(2)
+        y0, y1 = (t.bounding_box()["y"] for t in tables.all())
+        assert abs(y1 - y0) < 2, (y0, y1)                     # 并排：顶边同高
+        assert (tables.nth(1).bounding_box()["x"]
+                > tables.nth(0).bounding_box()["x"])
+        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "row")
+        y_hero = page.locator(".ps-round-body .ps-hero").bounding_box()["y"]
+        y_cells = page.locator(".ps-round-body .ps-cells").bounding_box()["y"]
+        assert abs(y_hero - y_cells) < 2, (y_hero, y_cells)
+
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.wait_for_timeout(300)
+        assert (tables.nth(1).bounding_box()["y"]
+                > tables.nth(0).bounding_box()["y"] + 100)    # 叠放
+        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "row")
+
+        page.set_viewport_size({"width": 1100, "height": 900})
+        page.wait_for_timeout(300)
+        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "column")
+
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(300)
+        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "column")
+        assert page.evaluate(
+            "() => { const c = document.querySelector('.content');"
+            " return c.scrollWidth <= c.clientWidth + 1 }"), "手机宽出现横向溢出"
+        expect(page.get_by_role("spinbutton", name="每期基础金额")).to_be_visible()
+
+    def test_tp_compare_loading_placeholder(self, servers, page, mock_plan):
+        """E2E-543：止盈策略对比请求未回包期间显示加载占位（生产实测该查询约 4 秒
+        才回，此前这段时间「历史参考」分区下页尾空白）；回包后占位消失、卡片就位。"""
+        _, frontend_port = servers
+        held = []
+
+        def hold(route):
+            held.append(route)                 # 扣住不回：请求保持挂起
+
+        page.route("**/api/funds/dca/tp-compare*", hold)
+        _open_plan(page, frontend_port)
+        loading = page.locator("[data-tp-compare-loading]")
+        expect(loading).to_be_visible()
+        expect(loading).to_contain_text("正在加载止盈策略对比")
+        expect(page.locator("[data-tp-compare]")).to_have_count(0)
+        expect(page.locator("[data-tp-compare-down]")).to_have_count(0)
+        for _ in range(50):                    # 等路由桩真正扣住请求
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held, "对比请求未被路由桩扣住"
+        for route in held:
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(TP_COMPARE_BODY))
+        expect(loading).to_have_count(0)
+        expect(page.locator("[data-tp-compare]")).to_be_visible()
+        expect(page.locator("[data-tp-compare] table")).to_have_count(2)
