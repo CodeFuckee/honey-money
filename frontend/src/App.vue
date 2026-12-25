@@ -286,9 +286,7 @@ function applyUrl() {
     }
     const baseN = parseInt(q.get('base'), 10)
     if (Number.isFinite(baseN) && baseN >= 100 && baseN <= 1000000) {
-      _hydratingDcaPlan = true
       dcaPlanBase.value = baseN
-      _hydratingDcaPlan = false
       ov.base = true
     }
     const dayN = parseInt(q.get('day'), 10)
@@ -1581,43 +1579,18 @@ function disposeFundChart() {
 const dcaPlan = ref({ status: 'idle', body: null })
 const dcaPlanCode = ref('000311')          // 景顺长城沪深300指数增强A
 const dcaPlanMethod = ref('dd_ladder')     // 回撤加码
-const dcaPlanTp = ref(0.20)                // 止盈线（默认 20%，支持页头修改落库）
+const dcaPlanTp = ref(0.20)                // 止盈线（默认 20%；六十二轮起只在「设置计划」弹窗改）
 const dcaPlanOverrides = ref({ code: false, method: false, tp: false,
                                base: false, day: false, start: false })
-const dcaPlanTpSaving = ref(false)
 const dcaPlanBase = ref(1000)              // 每期基础金额（元）
 const dcaPlanDay = ref(10)                 // 每月扣款日
 const dcaPlanStart = ref('2026-12-02')     // 计划起始日（今天第 1 期）
-let _hydratingDcaPlan = false
-// 基础金额改动防抖 400ms 重查（与定投页年限/规模输入同款交互；清空不触发，
-// InputNumber 合法值 100~100万由 :min/:max 与后端钳制双保险）
-let _dcaPlanBaseTimer = null
-// 五十七轮：基础金额（+挂起的期望月投钉住值）防抖落库——页头 setter 的
-// 「反推=当前基础」路径也走这里（只挂 pending 重置防抖），保证键入中间值
-// 不产生额外落库请求、最终一包写入
-function _armBaseSync(v) {
-  clearTimeout(_dcaPlanBaseTimer)
-  _dcaPlanBaseTimer = setTimeout(() => {
-    if (v >= 100 && v <= 1000000) {
-      const payload = { code: dcaPlanCode.value, base: v }
-      if (dcaPlanTargetPending.value != null) {
-        payload.target = dcaPlanTargetPending.value
-        dcaPlanTargetPending.value = null
-      }
-      fetch('/api/funds/dca/plan/config', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => {})
-    }
-    loadDcaPlan()
-  }, 400)
-}
-watch(dcaPlanBase, (v) => {
-  if (_hydratingDcaPlan || v == null) return
-  dcaPlanOverrides.value.base = true
-  scheduleSync()
-  _armBaseSync(v)
-})
+// 六十二轮：页头参数条（基础金额/期望月投/止盈点速调，改动即防抖落库）整体
+// 移除——计划参数只在「设置计划」弹窗里改、点「保存并生效」才落库；页头
+// 摘要只读展示。下面这组 ref 仍是页面的单一数据源（重查回填 + URL 深链接
+// 覆盖 + 弹窗预填）。plan 至少成功加载过一次后页头摘要才显示基础金额与
+// 止盈点（loading/down 态下它们是默认值，不该当成真实计划展示）
+const dcaPlanHydrated = ref(false)
 async function loadDcaPlan() {
   if (STATIC_MODE) return
   dcaPlan.value = { status: 'loading', body: null }
@@ -1634,7 +1607,6 @@ async function loadDcaPlan() {
     const r = await fetch(`/api/funds/dca/plan${qstr ? '?' + qstr : ''}`)
     const body = await apiJson(r)
     if (body.status === 'up') {
-      _hydratingDcaPlan = true
       if (!ov.code && body.fund?.code) dcaPlanCode.value = body.fund.code
       if (!ov.method && body.plan?.method
           && DCA_MODE_OPTIONS.some(o => o.key === body.plan.method))
@@ -1645,13 +1617,11 @@ async function loadDcaPlan() {
         dcaPlanBase.value = Math.round(body.plan.base)
       if (!ov.day && body.plan?.buy_day != null) dcaPlanDay.value = body.plan.buy_day
       if (!ov.start && body.plan?.start) dcaPlanStart.value = body.plan.start
-      await nextTick()
-      _hydratingDcaPlan = false
+      dcaPlanHydrated.value = true
     }
     dcaPlan.value = { status: 'up', body }
     loadTpCompare(dcaPlanCode.value)
   } catch (e) {
-    _hydratingDcaPlan = false
     dcaPlan.value = { status: 'down', detail: apiErrMsg(e), body: null }
   }
 }
@@ -1818,32 +1788,6 @@ onUnmounted(() => {
   window.removeEventListener('resize', _onTpChartResize)
   if (tpChartInstance) { tpChartInstance.dispose(); tpChartInstance = null }
 })
-async function onChangeDcaPlanTp(e) {
-  const nextTp = parseFloat(e.target.value)
-  if (!DCA_TP_OPTIONS.includes(nextTp) || dcaPlanTpSaving.value) return
-  const prevTp = dcaPlanTp.value
-  dcaPlanTp.value = nextTp
-  dcaPlanTpSaving.value = true
-  try {
-    const r = await fetch('/api/funds/dca/plan/config', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: dcaPlanCode.value, tp: nextTp }),
-    })
-    const body = await apiJson(r)
-    if (body.status !== 'up') throw new Error(body.detail || `HTTP ${r.status}`)
-    dcaPlanOverrides.value.tp = false
-    scheduleSync()
-    await loadDcaPlan()
-    dcaPlanBtOk.value = true
-    dcaPlanBtNote.value = `已将止盈点设为 ${pct0(nextTp)}（已保存）`
-  } catch (err) {
-    dcaPlanTp.value = prevTp
-    dcaPlanBtOk.value = false
-    dcaPlanBtNote.value = `保存止盈点失败：${apiErrMsg(err)}`
-  } finally {
-    dcaPlanTpSaving.value = false
-  }
-}
 // 定投计划设置弹窗（四十一轮：搜索切换基金 + 完整计划参数按基金持久化）
 const dcaCfgVisible = ref(false)
 const dcaCfgCode = ref('000311')
@@ -1872,9 +1816,12 @@ function openDcaPlanConfig() {
   dcaCfgDay.value = dcaPlanDay.value
   dcaCfgStart.value = dcaPlanStart.value
   dcaCfgErr.value = ''
-  // 预填当前基础金额对应的期望月投（= 基础×倍数），与页头显示一致
-  dcaCfgTarget.value = dcaCfgTargetPreview.value
-  dcaCfgTargetPreset.value = dcaCfgTarget.value   // 五十七轮：脏检查基准
+  // 六十二轮：期望月投字段预填「将被保存的值」——已钉住 → 钉住值；未钉住 →
+  // 推算值（基础×倍数，随后跟随基础金额变化，见下方模型说明）
+  dcaCfgTargetPin.value = _validDcaTarget(Number(dcaPlan.value.body?.saved_prefs?.target))
+    ? Number(dcaPlan.value.body.saved_prefs.target) : null
+  dcaCfgTargetMode.value = dcaCfgTargetPin.value != null ? 'pinned' : 'follow'
+  dcaCfgTarget.value = dcaCfgTargetPin.value ?? dcaCfgTargetPreview.value
   dcaCfgSubRate.value = dcaPlanSavedSubRatePct.value   // 六十轮：落库实际申购费率
   dcaCfgVisible.value = true
 }
@@ -1895,31 +1842,82 @@ const dcaSubRateText = computed(() => {
   const pct = Number((Number(p.sub_rate) * 100).toFixed(4))
   return `申购费 ${pct}%${p.sub_rate_custom ? '' : '（按类型近似）'}`
 })
-// 期望月投（四十五轮追改）：设置弹窗内联动基础金额——填写后按止盈轮均
-// 月投入倍数反推基础金额（= 期望 ÷ 倍数），双向：改基础金额也重算期望预览；
-// 倍数锚定服务端落库 plan.base（与页头共用 dcaPlanRoundStats，无轮次时置灰）。
-// 注意：dcaPlanRoundStats 声明在本文件下方（1856 行），computed 惰性求值
-// 无初始化顺序问题
-const dcaCfgTarget = ref(null)
-// 五十七轮：打开弹窗时的预填快照——保存时用于脏检查（用户没手改过期望
-// 月投就钉「当前基础金额×倍数」的派生预览，手改过则钉用户输入值）
-const dcaCfgTargetPreset = ref(null)
+// 期望月投（四十五轮：设置弹窗内联动基础金额——填写后按止盈轮均月投入倍数
+// 反推基础金额 = 期望 ÷ 倍数）。六十二轮重整：页头参数条移除后，这里是
+// 期望月投唯一的编辑入口，两个口径并列展示——
+//   ① 字段值 = 保存时落库的「钉住值」：打开时预填已钉住的值（pinned 态）；
+//      没有钉住值则预填并实时跟随「基础金额 × 倍数」（follow 态；五十七轮
+//      语义：未钉住的计划保存时钉住当时的派生预览，E2E-518）；用户手改或点
+//      「采用推算值」后以字段为准（explicit 态）；清空字段 → 回到 follow 态
+//   ② 推算值（不落库，供对照）= 当前基础金额 × 当前倍数，随基础金额实时变化；
+//      与字段值不一致时标出差额，可一键「采用推算值」
+// 所见即所存（六十二轮修复）：有钉住值的计划不改字段直接保存，落的仍是
+// 原钉住值。旧逻辑「没手改就钉保存时刻的派生预览」会在倍数漂移后（回测
+// 日更 0.41× → 0.38×）把钉住的 2894 悄悄改写成 2683——违背用户 2026-12-11
+// 定案「期望金额固定为历史推算值、后续不要变」；想换用推算值必须显式点
+// 「采用推算值」或手改字段。倍数锚定服务端落库 plan.base
+// （dcaPlanRoundStats，计划非 up 时字段置灰）。
+// 反推只由用户输入事件触发（@input），程序化赋值（跟随/采用）不走反推——
+// 五十轮教训：由派生值回写基础金额会因取整漂移自反馈（基础 7042 → 期望
+// 2683 → 反推 7045 → 期望 2684 → …），那条链路已整体移除
+const dcaCfgTarget = ref(null)            // 字段值（保存时落库的钉住值；null = 正被清空）
+const dcaCfgTargetPin = ref(null)         // 打开弹窗时已钉住的值（无则 null）
+// 字段处于哪种口径：'pinned' = 显示钉住值，不随基础金额变（所见即所存）；
+// 'follow' = 跟随 基础金额 × 倍数；'explicit' = 用户手改 / 点了「采用推算值」
+const dcaCfgTargetMode = ref('follow')
 const dcaCfgTargetPreview = computed(() => {
   const b = Number(dcaCfgBase.value)
   if (!Number.isFinite(b) || b <= 0) return null
   return Math.round(b * dcaTargetMult.value.mult)
 })
-function onDcaCfgTargetFill() {
-  const t = Number(dcaCfgTarget.value)
+function _validDcaTarget(v) {
+  return Number.isFinite(v) && v >= 100 && v <= 1000000
+}
+// 基础金额变了：只有 follow 态的字段跟着变（pinned / explicit 态以字段为准）
+watch(dcaCfgBase, () => {
+  if (dcaCfgTargetMode.value === 'follow') dcaCfgTarget.value = dcaCfgTargetPreview.value
+})
+function onDcaCfgTargetInput(e) {
+  const raw = e.target.value
+  const t = raw === '' ? null : Number(raw)
+  dcaCfgTarget.value = t
+  if (t == null) return                    // 清空：失焦时回到 follow 态
+  dcaCfgTargetMode.value = 'explicit'
   const { mult } = dcaTargetMult.value
-  if (!Number.isFinite(t) || t <= 0 || !mult || mult <= 0) return
+  if (!(t > 0) || !mult || mult <= 0) return
   const derived = Math.max(100, Math.min(1000000, Math.round(t / mult)))
   if (derived !== Number(dcaCfgBase.value)) dcaCfgBase.value = derived
 }
-// 四十六轮追修：PrimeVue InputNumber 的 @change 在键盘逐字输入时不可靠
-// （部分输入法/键盘路径不触发），改用响应式 watch 驱动反推——任何输入
-// 方式（键入/粘贴/上下箭头）都触发；@change 保留兜底无害
-watch(dcaCfgTarget, () => onDcaCfgTargetFill())
+function onDcaCfgTargetBlur() {
+  if (dcaCfgTarget.value != null) return
+  // 字段不能留空：清空 = 「按基础金额 × 倍数 推算」（与占位文案一致）。不能回到
+  // 钉住值——手改时基础金额已被反推改写，钉住值与新的基础金额对不上
+  dcaCfgTargetMode.value = 'follow'
+  dcaCfgTarget.value = dcaCfgTargetPreview.value
+}
+function adoptDcaCfgTargetPreview() {
+  // 换用推算值：只改字段，不反推基础金额——推算值本就由当前基础金额算出，
+  // 反推回去只会因取整漂移改动基础金额
+  const p = dcaCfgTargetPreview.value
+  if (p == null) return
+  dcaCfgTarget.value = p
+  dcaCfgTargetMode.value = 'explicit'
+}
+// 公式行用的倍数文本：最多 4 位小数、去掉尾零（0.381× / 1.5×）——toFixed(2)
+// 会把 0.381 显示成 0.38×，用户按公式心算对不上结果
+const dcaTargetMultText = computed(() => {
+  const m = Number(dcaTargetMult.value.mult)
+  return Number.isFinite(m) && m > 0 ? String(parseFloat(m.toFixed(4))) : '—'
+})
+// 对照说明（不落库）：字段值 − 推算值，null = 无法对照；差额 ≤1 元视为一致
+// （手改后反推基础金额再乘回去，取整误差最多 1 元）。正数 = 推算值比字段少
+const dcaCfgTargetDiff = computed(() => {
+  const v = dcaCfgTarget.value
+  const p = dcaCfgTargetPreview.value
+  if (v == null || v === '' || p == null) return null
+  const d = Number(v) - p
+  return Math.abs(d) <= 1 ? 0 : d
+})
 function onDcaCfgFundSearch() {
   clearTimeout(_dcaCfgSearchTimer)
   const q = dcaCfgFundQ.value.trim()
@@ -1995,16 +1993,11 @@ async function saveDcaPlanConfig() {
   }
   dcaCfgErr.value = ''
   dcaCfgSaving.value = true
-  // 五十七轮：弹窗期望月投一并落库钉住——脏检查：用户手改过钉用户值，
-  // 没改过钉「保存时刻派生预览」（新基础×倍数），后续不随倍数漂移；
-  // 无效值不带 → 后端 COALESCE 保留原钉住值
-  const preset = Number(dcaCfgTargetPreset.value)
-  const typed = Number(dcaCfgTarget.value)
-  const pin = (Number.isFinite(preset) && Number.isFinite(typed)
-               && typed === preset)
-    ? dcaCfgTargetPreview.value : typed
-  const targetPatch = (Number.isFinite(pin) && pin >= 100
-                       && pin <= 1000000) ? { target: pin } : {}
+  // 六十二轮：期望月投所见即所存——字段里是什么就钉什么（范围外不带 →
+  // 后端 COALESCE 保留原钉住值）。有钉住值的计划不改字段直接保存，落的仍是
+  // 原钉住值，不再被派生预览静默改写（见 dcaCfgTarget 模型说明）
+  const typedTarget = Number(dcaCfgTarget.value)
+  const targetPatch = _validDcaTarget(typedTarget) ? { target: typedTarget } : {}
   // 六十轮：实际申购费率只在改动时下发——未传=库内不动，清空=null 清除
   // （回到类型近似）；整数值 ÷100 落库为小数（后端再按 6 位小数取整）
   const subPatch = subTyped === dcaPlanSavedSubRatePct.value
@@ -2025,9 +2018,6 @@ async function saveDcaPlanConfig() {
                                base: false, day: false, start: false }
     scheduleSync()
     await loadDcaPlan()
-    // 页头期望月投切回钉住显示（五十七轮：有钉住值显示钉住值，无则派生），
-    // 清除页头会话级显式输入
-    dcaPlanTargetUser.value = null
     dcaPlanBtOk.value = true
     const label = dcaCfgFundName.value ? `${code} ${dcaCfgFundName.value}` : code
     dcaPlanBtNote.value = `已保存定投计划：${label}（${dcaModeLabelOf(dcaCfgMethod.value)} · 止盈 ${pct0(Number(dcaCfgTp.value))}）`
@@ -2212,61 +2202,12 @@ async function delDcaManualBuy(item) {
     dcaPlanBtNote.value = apiErrMsg(e)
   }
 }
-// 期望月投（四十五轮）：填「每月期望实际扣款金额」，按止盈轮均月投入倍数
-// 反推基础金额 = 期望 ÷ 倍数，写回 dcaPlanBase 触发既有防抖落库/重查链路；
-// 无止盈轮次时置灰（倍数不存在无法反推）。声明于 dcaPlanRoundStats 之前、
-// 用函数式取值避免初始化顺序问题
-// 四十九轮：期望月投显示值 = 用户显式输入优先，否则按当前基础金额×反推倍数
-// 实时推算（基础金额或倍数变化时自动跟随）——修复设置弹窗保存期望月投后页头
-// 不显示的问题（期望月投本质 = 基础×倍数，随基础金额持久化即可还原，无需单独
-// 存储）
-// 五十轮：反推只在用户输入这一刻做一次（setter 内直接反推写 dcaPlanBase），
-// 不再经 watch(dcaTargetBaseCalc) 随倍数变化持续回写——防抖重查 loadDcaPlan
-// 会先把计划体置 loading，倍数瞬时退化为 1.0×，watch 会把基础金额改写成期望
-// 月投本身并再次触发落库+重查，基础金额在「期望月投」与「期望÷真实倍数」间
-// 无限横跳、页面持续闪烁（2026-12-06 用户实测 3000/7576 横跳即此机制）。
-// 计划体非 up（loading/down）时倍数为退化值，同样不反推
-const dcaPlanTargetUser = ref(null)
-// 五十七轮：页头输入期望月投时挂起的钉住值——随基础金额防抖 POST 同包落库
-// （避免双请求竞态）；基础金额未变（watch 不触发）时 setter 直发
-const dcaPlanTargetPending = ref(null)
-const dcaPlanTarget = computed({
-  get() {
-    if (dcaPlanTargetUser.value != null && dcaPlanTargetUser.value !== "") {
-      return dcaPlanTargetUser.value
-    }
-    // 五十七轮：持久化钉住值优先于派生——倍数会随止盈轮次完成（来源切
-    // 本计划轮均）/回测参考刷新而漂移，钉住后期望月投显示不再变化（用户
-    // 2026-12-11 定案：期望金额固定为历史推算值，后续不要变）
-    const pin = Number(dcaPlan.value.body?.saved_prefs?.target)
-    if (Number.isFinite(pin) && pin > 0) return pin
-    const b = Number(dcaPlanBase.value)
-    const { mult } = dcaTargetMult.value
-    if (!Number.isFinite(b) || b <= 0 || !mult || mult <= 0) return null
-    return Math.round(b * mult)
-  },
-  set(v) {
-    dcaPlanTargetUser.value = (v === "" || v == null) ? null : v
-    if (dcaPlanTargetUser.value == null) return
-    const t = Number(v)
-    const { mult } = dcaTargetMult.value
-    if (dcaPlan.value.body?.status !== 'up' || !Number.isFinite(t) || t <= 0
-        || !mult || mult <= 0) return
-    const derived = Math.max(100, Math.min(1000000, Math.round(t / mult)))
-    if (derived !== dcaPlanBase.value) {
-      dcaPlanTargetPending.value = t   // 随基础金额防抖 POST 同包落库
-      dcaPlanBase.value = derived
-    } else {
-      // 反推结果与当前基础一致（watch 不触发）：挂 pending 并重置防抖，
-      // 400ms 后与基础金额同包落库
-      dcaPlanTargetPending.value = t
-      _armBaseSync(dcaPlanBase.value)
-    }
-  },
-})
-// 四十八轮：反推倍数来源三级优先——① 本计划已完成止盈轮次的轮均倍数
-// （最贴近当前起投日与方式）② 该基金同策略全史回测的「止盈轮均月投入」
-// ÷ 回测基础 1000 元（reference.avg_round_monthly，无需等真实轮次）③ 1.0×
+// 反推倍数（四十五轮引入，四十八轮定为三级优先）——期望月投 = 基础金额 × 该
+// 倍数；基础金额 = 期望月投 ÷ 该倍数。来源三级优先：① 本计划已完成止盈轮次
+// 的轮均倍数（最贴近当前起投日与方式）② 该基金同策略全史回测的「止盈轮均
+// 月投入」÷ 回测基础 1000 元（reference.avg_round_monthly，无需等真实轮次）
+// ③ 1.0×。消费方只有「设置计划」弹窗的期望月投字段与推算对照（六十二轮：
+// 页头参数条移除后页面上不再展示期望月投）
 const dcaTargetMult = computed(() => {
   const body = dcaPlan.value.body
   if (!body || body.status !== 'up') return { mult: 1.0, source: 'default' }
@@ -2284,23 +2225,11 @@ const dcaTargetMult = computed(() => {
   }
   return { mult: 1.0, source: 'default' }
 })
-const dcaTargetSourceLabel = computed(() => ({
-  plan: '已完成止盈轮次', history: '历史回测（同策略全史）',
-  default: '默认',
-}[dcaTargetMult.value.source]))
-// 六十一轮：参数条里的倍数来源短标签（设置弹窗仍用上面的完整标签）
+// 字段标签旁的来源短标签（期望月投字段的「反推倍数 X×（来源）」；各来源的
+// 完整解释写在弹窗推算对照区里）
 const dcaTargetSourceShort = computed(() => ({
   plan: '已完成止盈轮次', history: '历史回测', default: '默认',
 }[dcaTargetMult.value.source]))
-const dcaTargetBaseCalc = computed(() => {
-  // 五十轮：仅作「≈基础 X 元」提示的显示值，不再回写基础金额——反推已在
-  // dcaPlanTarget setter（用户输入时）一次性完成，回写链路整体移除以杜绝
-  // loading 相位倍数退化引起的自反馈循环
-  const t = Number(dcaPlanTarget.value)
-  const { mult } = dcaTargetMult.value
-  if (!Number.isFinite(t) || t <= 0 || !mult || mult <= 0) return null
-  return Math.max(100, Math.min(1000000, Math.round(t / mult)))
-})
 const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
 // 六十一轮（版式重排，纯展示）：当前浮盈距止盈线的进度条——浮盈 ÷ 止盈线，
 // 钳制 0~100%（0% = 刚回本、100% = 触达止盈线；浮亏时恒 0）。只把既有两个
@@ -5549,71 +5478,29 @@ watch(
 
           <!-- ===== 定投计划（个人指导页，2026-12-02 三十五轮：按引擎原规则
                重放「起始日 + 每月 buy_day 号」计划，回撤峰值含计划前全史）
-               六十一轮（2026-12-24）版式重排：四层分区——①页头（标题+计划摘要+页级
-               操作）②计划参数条（基础金额/期望月投/止盈点，改动即落库）③计划实况
-               （本期行动·当前这一轮·买入记录·止盈记录·规则口径）④历史参考（历史
-               模拟参考·止盈策略对比）。只动版式：数据、口径、交互与 E2E 钩子
-               （.card / .dc-grid / .dc-item / .dc-value / p.note / data-*）全保留；
-               三个弹窗移到页根（计划 loading/down 时「设置计划」「净值走势」仍可用）
+               六十一轮（2026-12-24）版式重排：页头 → 计划实况（本期行动·当前
+               这一轮·买入记录·止盈记录·规则口径）→ 历史参考（历史模拟参考·止盈
+               策略对比）。只动版式：数据、口径与 E2E 钩子（.card / .dc-grid /
+               .dc-item / .dc-value / p.note / data-*）全保留；三个弹窗移到页根
+               （计划 loading/down 时「设置计划」「净值走势」仍可用）
+               六十二轮（2026-12-24）：页头下的计划参数条（基础金额/期望月投/
+               止盈点速调）移除——计划参数统一在「设置计划」弹窗里改、点保存才
+               落库；期望月投的钉住值与「基础×倍数」推算值并列显示在弹窗内
                ===== -->
           <template v-else-if="activeNav === 'dcaPlan'">
             <div class="dca-plan-page">
-              <!-- ① 页头：标题 + 计划摘要 + 页级操作 -->
+              <!-- ① 页头：标题 + 计划摘要（只读）+ 页级操作 -->
               <div class="toolbar ps-head">
-                <h2 class="h1">我的定投计划<span class="ps-summary">{{ dcaPlan.body?.fund ? `${dcaPlan.body.fund.code} ${dcaPlan.body.fund.name}` : dcaPlanCode }} · {{ dcaModeLabelOf(dcaPlanMethod) }} · 每月 {{ dcaPlanDay }} 号 · {{ dcaPlanStart }} 起投</span></h2>
+                <h2 class="h1">我的定投计划<span class="ps-summary">{{ dcaPlan.body?.fund ? `${dcaPlan.body.fund.code} ${dcaPlan.body.fund.name}` : dcaPlanCode }} · {{ dcaModeLabelOf(dcaPlanMethod) }}<template v-if="dcaPlanHydrated || dcaPlanOverrides.base || dcaPlanOverrides.tp"> · 基础 {{ fmt(dcaPlanBase) }} 元</template> · 每月 {{ dcaPlanDay }} 号<template v-if="dcaPlanHydrated || dcaPlanOverrides.base || dcaPlanOverrides.tp"> · 止盈 {{ pct0(dcaPlanTp) }}</template> · {{ dcaPlanStart }} 起投<span class="ps-summary-meta" v-if="dcaPlan.body?.window?.end" data-plan-nav-end> · 净值数据截至 {{ dcaPlan.body.window.end }}</span></span></h2>
                 <div class="toolbar-right">
                   <button class="btn" title="查看当前定投基金的净值历史走势（单位/累计/回测复权三线）"
                     @click="openDcaNavChart">净值走势</button>
                   <button class="btn" :disabled="dcaPlanBtRunning"
                     :title="`立即重跑 ${dcaPlanCode} 的 ${dcaModeLabelOf(dcaPlanMethod)} · 止盈 ${pct0(dcaPlanTp)} 全史回测并落库（秒级），排行/对比/参考随之刷新`"
                     @click="runDcaPlanBacktest">{{ dcaPlanBtRunning ? '回测运行中…' : '运行回测' }}</button>
-                  <button class="btn btn-primary" title="切换定投基金并保存方式、止盈点、基础金额、扣款日与起始日"
+                  <button class="btn btn-primary" title="切换定投基金并保存方式、止盈点、基础金额、期望月投、扣款日与起始日"
                     @click="openDcaPlanConfig">设置计划</button>
                 </div>
-              </div>
-
-              <!-- ② 计划参数条（页头速调：改动即防抖落库；计划 loading/down 时也可调） -->
-              <div class="card ps-params" data-plan-params>
-                <div class="ps-param">
-                  <label class="ps-param-label" for="dca-plan-base">每期基础金额</label>
-                  <div class="ps-param-row">
-                    <InputNumber v-model="dcaPlanBase" :min="100" :max="1000000"
-                      :useGrouping="false" size="small" inputId="dca-plan-base"
-                      aria-label="每期基础金额" />
-                    <span class="ps-unit">元</span>
-                  </div>
-                  <div class="ps-param-desc" title="每期扣款的基础金额（元），实际扣款额 = 基础金额 × 当日回撤档位倍数；100 ~ 1,000,000">实际扣款 = 基础 × 当日倍数 · 100~1,000,000</div>
-                </div>
-                <div class="ps-param">
-                  <label class="ps-param-label" for="dca-plan-target">期望月投</label>
-                  <div class="ps-param-row">
-                    <input id="dca-plan-target" type="number" min="100"
-                      max="1000000" v-model.number="dcaPlanTarget"
-                      aria-label="期望月投" class="manual-input ps-input"
-                      @focus="e => e.target.select()"
-                      :title="dcaTargetMult.source === 'plan'
-                      ? `期望每月平均实际扣款金额：按已完成止盈轮次轮均倍数 ${dcaTargetMult.mult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaTargetMult.mult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
-                      : dcaTargetMult.source === 'history'
-                      ? `期望每月平均实际扣款金额：按历史回测（同策略全史）止盈轮均月投入倍数 ${dcaTargetMult.mult.toFixed(2)}× 反推基础金额 = ${fmt(dcaPlanTarget)} ÷ ${dcaTargetMult.mult.toFixed(2)} ≈ ${fmt(dcaTargetBaseCalc)} 元（落库保存）`
-                      : '按默认 1.0× 处理（无任何轮次历史）'" />
-                    <span class="ps-unit">元</span>
-                    <span class="ps-param-eq" v-if="dcaPlanRoundStats"
-                      title="期望月投 ÷ 止盈轮均月投入倍数 = 反推的基础金额">≈基础 {{ fmt(dcaTargetBaseCalc) }} 元</span>
-                  </div>
-                  <div class="ps-param-desc">按止盈轮均月投入倍数 {{ dcaTargetMult.mult.toFixed(2) }}× 反推 · 取自{{ dcaTargetSourceShort }}</div>
-                </div>
-                <div class="ps-param">
-                  <label class="ps-param-label" for="dca-plan-tp">止盈点</label>
-                  <div class="ps-param-row">
-                    <select id="dca-plan-tp" aria-label="止盈点" class="plan-tp-select ps-input"
-                      :value="dcaPlanTp" :disabled="dcaPlanTpSaving"
-                      @change="onChangeDcaPlanTp">
-                      <option v-for="t in DCA_TP_OPTIONS" :key="t" :value="t">{{ Math.round(t * 100) }}%</option>
-                    </select>
-                  </div>
-                  <div class="ps-param-desc" title="当前轮持仓浮盈率达到该止盈点时全仓止盈并开启新一轮（自动落库保存，下次打开仍记住）">浮盈达线当日全仓止盈，下个扣款日重开一轮</div>
-                </div>
-                <div class="ps-params-meta">净值数据截至 {{ dcaPlan.body?.window?.end || '—' }}</div>
               </div>
 
               <!-- 操作反馈（保存/回测/增删记录共用一条；role=status 供读屏播报） -->
@@ -5627,7 +5514,7 @@ watch(
                 <p class="note">{{ dcaPlan.detail || '数据不可用' }} · 点击「重新检测」或稍后重试</p>
               </div>
               <template v-else-if="dcaPlan.body && dcaPlan.body.status === 'up'">
-                <!-- ③ 计划实况：这份计划自己的进度与记录 -->
+                <!-- ② 计划实况：这份计划自己的进度与记录 -->
                 <section class="ps-zone" data-plan-zone="live">
                   <div class="ps-zone-head">
                     <h3 class="ps-zone-title">计划实况</h3>
@@ -5867,7 +5754,7 @@ watch(
                     </dl>
                   </details>
                 </section>
-                <!-- ④ 历史参考：全史窗口的统计结果，与上面的计划实况分开 -->
+                <!-- ③ 历史参考：全史窗口的统计结果，与上面的计划实况分开 -->
                 <section class="ps-zone" data-plan-zone="ref">
                   <div class="ps-zone-head">
                     <h3 class="ps-zone-title">历史参考</h3>
@@ -6103,23 +5990,38 @@ watch(
                       aria-label="每月扣款日" style="width: 100%" />
                   </div>
                 </div>
+                <!-- 期望月投（六十二轮）：字段 = 保存时落库的钉住值（预填已钉住的值；
+                     未钉住则跟随推算值）。下方「推算对照」不落库，只把
+                     「基础金额 × 当前倍数」算给用户看，两值不一致时可一键采用 -->
                 <div class="manual-form-row">
-                  <label for="dca-cfg-target">期望月投（元，可选）<span class="dc-hint" v-if="dcaPlanRoundStats"> · 反推倍数 {{ dcaTargetMult.mult.toFixed(2) }}×（{{ dcaTargetSourceLabel }}）<template v-if="dcaCfgTargetPreview">，按当前基础金额月均实际扣款 ≈ {{ fmt(dcaCfgTargetPreview) }} 元</template></span></label>
+                  <label for="dca-cfg-target">期望月投（元，可选）<span class="dc-hint" v-if="dcaPlanRoundStats"> · 反推倍数 {{ dcaTargetMultText }}×（{{ dcaTargetSourceShort }}）</span></label>
                   <input id="dca-cfg-target" type="number" min="100"
-                    max="1000000" v-model.number="dcaCfgTarget"
+                    max="1000000" :value="dcaCfgTarget ?? ''"
                     aria-label="期望月投金额" class="manual-input"
-                    placeholder="填写后自动反推基础金额"
+                    placeholder="留空则按 基础金额 × 倍数 推算"
                     :disabled="!dcaPlanRoundStats"
                     @focus="e => e.target.select()"
-                    @input="onDcaCfgTargetFill" />
-                  <p class="note" style="margin: 2px 0 0" v-if="dcaTargetMult.source === 'plan'">
-                    填写「期望每月平均实际扣款金额」后自动按已完成止盈轮次的轮均倍数（{{ dcaTargetMult.mult.toFixed(2) }}×，按落库基础金额计算）反推上方基础金额 = 期望 ÷ 倍数。
-                  </p>
-                  <p class="note" style="margin: 2px 0 0" v-else-if="dcaTargetMult.source === 'history'">
-                    本计划尚无止盈轮次，倍数取自该基金同策略全史回测的「止盈轮均月投入」（{{ fmt(dcaPlan.body.reference.avg_round_monthly) }} 元 ÷ 回测基础 1,000 元 = {{ dcaTargetMult.mult.toFixed(2) }}×）反推上方基础金额 = 期望 ÷ 倍数；首次真实止盈后将改用已完成轮次的实际倍数。
-                  </p>
-                  <p class="note" style="margin: 2px 0 0" v-else>
-                    无任何轮次历史（含历史回测），按默认 1.0× 处理（基础金额 = 期望月投）。
+                    @input="onDcaCfgTargetInput" @blur="onDcaCfgTargetBlur" />
+                  <div class="cfg-target-ref" data-cfg-target-ref
+                    v-if="dcaPlanRoundStats && dcaCfgTargetPreview != null">
+                    <div class="cfg-target-ref-title">
+                      <span>按当前倍数推算（不落库，供对照）</span>
+                      <span data-cfg-target-pin>{{ dcaCfgTargetPin != null ? `已钉住 ${fmt(dcaCfgTargetPin)} 元` : '尚未钉住' }}</span>
+                    </div>
+                    <div class="cfg-target-ref-formula" data-cfg-target-derived>基础 {{ fmt(dcaCfgBase) }} 元 × {{ dcaTargetMultText }} ＝ <b>{{ fmt(dcaCfgTargetPreview) }} 元</b></div>
+                    <div class="cfg-target-ref-note" v-if="dcaTargetMult.source === 'plan'">倍数取自本计划已完成的止盈轮次：每轮「轮内总投入 ÷ 轮内扣款期数」的月均值 ÷ 落库基础金额。</div>
+                    <div class="cfg-target-ref-note" v-else-if="dcaTargetMult.source === 'history'">倍数取自该基金同策略全史回测的「止盈轮均月投入」：{{ fmt(dcaPlan.body?.reference?.avg_round_monthly) }} 元 ÷ 回测基础 1,000 元。本计划首次真实止盈后，改用已完成轮次的实际倍数。</div>
+                    <div class="cfg-target-ref-note" v-else>暂无任何轮次历史（含历史回测），按默认 1.0× 推算（推算值 = 基础金额）。</div>
+                    <div class="cfg-target-ref-diff" :class="{ 'is-diff': dcaCfgTargetDiff }" data-cfg-target-diff v-if="dcaCfgTargetDiff">
+                      <span>比上方填写值{{ dcaCfgTargetDiff > 0 ? '少' : '多' }} {{ fmt(Math.abs(dcaCfgTargetDiff)) }} 元</span>
+                      <button type="button" class="detail-btn" data-cfg-target-adopt
+                        title="把上方期望月投改为推算值（基础金额不变），保存后钉住推算值"
+                        @click="adoptDcaCfgTargetPreview">采用推算值</button>
+                    </div>
+                    <div class="cfg-target-ref-diff" data-cfg-target-diff v-else-if="dcaCfgTargetDiff === 0">与上方填写值一致</div>
+                  </div>
+                  <p class="note" style="margin: 2px 0 0" data-cfg-target-note>
+                    手改期望月投 → 自动按上方倍数反推基础金额（= 期望 ÷ 倍数）；保存后期望月投固定为上方填写值，不随倍数变化。
                   </p>
                 </div>
                 <div class="cfg-two-col">
@@ -7807,6 +7709,26 @@ body {
   background: var(--bg-1, #fff); color: var(--fg-1); cursor: pointer;
 }
 .cfg-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+/* 六十二轮：设置弹窗期望月投「推算对照」区（不落库）——浅灰底信息块，左侧
+   细色条与可编辑字段区分；公式行与差额行用等宽数字，差额行右侧一个轻量按钮 */
+.cfg-target-ref {
+  display: flex; flex-direction: column; gap: 4px; margin-top: 8px;
+  padding: 10px 12px; border: 1px solid var(--card-border-color);
+  border-left: 3px solid var(--accent); background: #f4f4f4;
+}
+.cfg-target-ref-title {
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px;
+  font-size: 12px; color: var(--fg-2);
+}
+.cfg-target-ref-formula { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--fg); }
+.cfg-target-ref-note { font-size: 12px; line-height: 1.6; color: #6f6f6f; }
+.cfg-target-ref-diff {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 4px 12px; margin-top: 4px; padding-top: 6px;
+  border-top: 1px solid var(--card-border-color);
+  font-size: 13px; font-variant-numeric: tabular-nums; color: var(--fg);
+}
+.cfg-target-ref-diff .detail-btn { flex: none; }
 .fund-pick-list {
   margin-top: 4px; border: 1px solid var(--btn-border-color); border-radius: 4px;
   max-height: 200px; overflow-y: auto; background: var(--bg-1, #fff);
@@ -8347,46 +8269,33 @@ body {
   .dca-matrix-wrap .dca-matrix { min-width: 560px; }
 }
 
-/* ===== 定投计划页版式重排（2026-12-24 六十一轮）：四层分区——①页头 ②计划参数条
-   ③计划实况（本期行动·当前这一轮·记录·规则口径）④历史参考（模拟参考·策略对比）。
-   只管版式：类名统一 ps- 前缀并限定在 .dca-plan-page 下，不动其他页共用的
-   .dc-* / .card / .src-seg-btn 规则。页根声明 container-type，窄容器用容器查询
-   折行（侧栏折叠也会改变内容宽，比视口媒体查询贴切） ===== */
+/* ===== 定投计划页版式（2026-12-24 六十一轮重排，六十二轮移除计划参数条）：
+   ①页头 ②计划实况（本期行动·当前这一轮·记录·规则口径）③历史参考（模拟
+   参考·策略对比）。只管版式：类名统一 ps- 前缀并限定在 .dca-plan-page 下，
+   不动其他页共用的 .dc-* / .card / .src-seg-btn 规则。页根声明 container-type，
+   窄容器用容器查询折行（侧栏折叠也会改变内容宽，比视口媒体查询贴切） ===== */
 .dca-plan-page { container-type: inline-size; display: flex; flex-direction: column; gap: 12px; }
 .dca-plan-page .mono { font-variant-numeric: tabular-nums; }
 
-/* ① 页头：标题下一行计划摘要；右侧三个页级操作（「设置计划」为主按钮） */
+/* ① 页头：标题下一行计划摘要（只读：基金 · 方式 · 基础金额 · 扣款日 · 止盈点 ·
+   起投日 · 净值截至日；要改计划参数走「设置计划」弹窗）；右侧三个页级操作
+   （「设置计划」为主按钮） */
 .dca-plan-page .ps-head { flex-wrap: wrap; align-items: center; row-gap: 12px; margin-bottom: 6px; }
 .dca-plan-page .ps-head .h1 { min-width: 0; }
 .ps-summary { display: block; margin-top: 6px; font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--fg-2); }
+.ps-summary-meta { color: #6f6f6f; }
 
-/* ② 计划参数条：三个速调项以竖线分隔，各为「标签 / 控件 / 一句说明」三行等高；
-   右端贴数据截至日。网格排布（不用 flex 换行——内容宽 ~800px 时会把第三项
-   挤到下一行并留一块空格子） */
-.dca-plan-page .ps-params { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; padding: 0; }
-.ps-param { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 12px 20px; border-right: 1px solid var(--card-border-color); }
-.ps-param:first-child { padding-left: 16px; }
-.ps-param-label { font-size: 12px; line-height: 1.2; color: var(--fg-2); }
-.ps-param-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 34px; }
-.ps-unit, .ps-param-eq { font-size: 12px; white-space: nowrap; color: var(--fg-2); }
-.ps-param-desc { font-size: 12px; line-height: 1.5; color: #6f6f6f; }
-.ps-params-meta { align-self: center; padding: 0 16px 0 20px; font-size: 12px; white-space: nowrap; color: #6f6f6f; }
-/* 参数条内三个控件统一高度与描边（Carbon 输入框：1px #8D8D8D、方角） */
-.dca-plan-page .ps-input, .dca-plan-page .ps-param .p-inputnumber-input {
+/* 页内下拉（策略对比卡的窗口/策略选择）统一高度与描边（Carbon 输入框：
+   1px #8D8D8D、方角） */
+.dca-plan-page .ps-input {
   height: 34px; padding: 0 10px; font-size: 14px; font-variant-numeric: tabular-nums;
   border: 1px solid #8d8d8d; border-radius: 2px; background: #fff; color: var(--fg);
   font-family: inherit;
 }
-.dca-plan-page .ps-input:hover, .dca-plan-page .ps-param .p-inputnumber-input:hover { border-color: #161616; }
-.dca-plan-page .ps-input:focus, .dca-plan-page .ps-param .p-inputnumber-input:focus { outline: 2px solid var(--accent); outline-offset: -2px; border-color: var(--accent); }
+.dca-plan-page .ps-input:hover { border-color: #161616; }
+.dca-plan-page .ps-input:focus { outline: 2px solid var(--accent); outline-offset: -2px; border-color: var(--accent); }
 .dca-plan-page .ps-input:disabled { background: #f4f4f4; color: var(--fg-3); cursor: not-allowed; }
-.dca-plan-page input.ps-input { width: 104px; }
-.dca-plan-page input.ps-input::-webkit-outer-spin-button,
-.dca-plan-page input.ps-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.dca-plan-page input.ps-input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .dca-plan-page select.ps-input { min-width: 88px; max-width: 260px; padding-right: 28px; cursor: pointer; text-overflow: ellipsis; }
-.dca-plan-page .ps-param .p-inputnumber { width: 112px; }
-.dca-plan-page .ps-param .p-inputnumber-input { width: 100%; }
 
 /* 操作反馈：Carbon 行内通知（白底 + 左 4px 状态条；失败为 #FFF1F1 底 + 红条） */
 .dca-plan-page .note.ps-status { margin: 0; padding: 10px 14px; font-size: 13px; line-height: 1.5; color: var(--fg); background: #fff; border: 1px solid var(--card-border-color); border-left: 4px solid #198038; }
@@ -8488,13 +8397,10 @@ body {
 .dca-plan-page .note.ps-chart-note { margin: 6px 0 0; font-size: 13px; line-height: 1.65; }
 
 /* 窄容器折行（按页根内容宽）：对比表先叠放（每表约需 500px 才放得下 7 列）；
-   1060 起参数条收起右侧数据日为整行；860 起当前轮上下排；560 起单列 */
+   860 起当前轮上下排；560 起单列 */
 @container (max-width: 1060px) {
   .ps-tp-tables { grid-template-columns: 1fr; }
   .dca-plan-page .ps-cells-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .dca-plan-page .ps-params { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ps-param:nth-child(3) { border-right: 0; }
-  .ps-params-meta { grid-column: 1 / -1; padding: 8px 16px; border-top: 1px solid var(--card-border-color); }
 }
 @container (max-width: 860px) {
   .ps-round-body { flex-direction: column; gap: 16px; }
@@ -8502,9 +8408,6 @@ body {
   .dca-plan-page .ps-cells-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container (max-width: 560px) {
-  .dca-plan-page .ps-params { grid-template-columns: 1fr; }
-  .ps-param { padding-left: 16px; border-right: 0; border-bottom: 1px solid var(--card-border-color); }
-  .ps-param:nth-child(3) { border-bottom: 0; }   /* 紧随其后的数据日行自带上边线 */
   .dca-plan-page .ps-cells-3 { grid-template-columns: 1fr; max-width: none; }
   .dca-plan-page .ps-cells-4, .dca-plan-page .ps-cells-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td:first-child { min-width: 124px; }

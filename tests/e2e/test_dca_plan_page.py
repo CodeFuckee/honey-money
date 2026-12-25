@@ -5,8 +5,8 @@
   当前回撤）、当前轮状态卡、口径副标题；
 - E2E-506 P1 深链接参数：/data/dca-plan?code=110030&tp=0.3&base=2000
   → 请求携带全部自定义参数；
-- E2E-508 P1 基础金额页头可改（2026-12-02 三十五轮追修）：输入框填 2000
-  → 防抖后请求带 base=2000 且 URL 同步；
+- E2E-508 P1 基础金额只在设置弹窗可改（三十五轮追修，六十二轮改）：页面无可
+  编辑的计划参数控件、摘要行只读回显；弹窗填 2000 保存 → 请求带 base=2000；
 - E2E-509 P1 止盈轮均月投入倍数（2026-12-02 三十五轮追修）：有止盈轮次时
   状态卡显示「止盈轮均月投入 1.50×」（轮内总投入÷扣款期数÷基础金额），
   无止盈轮次时该项显示 —；
@@ -24,9 +24,9 @@
   表内标「手动」「待净值」、净值/份额显 —、行动卡切「已完成 ✓」；
 - E2E-515 P2 非法表单校验拦截（2026-12-03 三十九轮）：空日期/金额为 0 时
   阻止提交并显校验提示，不发无效请求；
-- E2E-516 P0 页头止盈点切换落库与重开记忆（2026-12-03 四十轮）：切换止盈点
-  20%→25% → POST /api/funds/dca/plan/config → 止盈线与参考卡同步 25%，
-  切走再从侧栏重进仍自动回显 25%；
+- E2E-516 P0 止盈点在设置弹窗切换落库与重开记忆（2026-12-03 四十轮，六十二轮
+  改）：弹窗切止盈点 20%→25% → POST /api/funds/dca/plan/config → 页头摘要与
+  参考卡同步 25%，切走再从侧栏重进、整页刷新仍自动回显 25%；
 - E2E-517 P1 URL 深链接 ?tp= 优先于落库默认值（2026-12-03 四十轮）：库内保存
   25%，深链接 ?tp=0.3 访问时优先按 30% 请求且不覆写库值；
 - E2E-518 P0 搜索切换定投基金并保存完整参数（2026-12-03 四十一轮）：点「设置计划」
@@ -40,9 +40,9 @@
 - E2E-521 P0 净值走势弹窗三线图（2026-12-03 四十三轮）：点「净值走势」→
   请求 /api/funds/{code}/navs → 弹窗渲染单位/累计/回测复权三线 ECharts 图与
   净值日数副标题，切换基金后弹窗随新基金刷新。
-- E2E-528 P0 期望月投反推不自反馈（2026-12-06 五十轮）：键入 3000 反推基础
-  2000 落库后跨多个防抖周期，重查 loading 窗口不得把基础金额改写成期望本身
-  （3000），落库请求不出现 base 横跳。
+- E2E-528 P0 期望月投反推不自反馈（2026-12-06 五十轮；六十二轮随页头参数条
+  移除作废，弹窗版回归见 E2E-547）：原为页头键入期望月投后的横跳回归；同批
+  作废的页头专属用例还有 E2E-524 / 525 / 532（弹窗版 526 / 527 与 544 保留口径）。
 - E2E-534 P0 当前浮盈显示 3 位小数（2026-12-23 五十九轮）：状态卡「当前浮盈」
   固定 3 位小数（+12.346% / -0.720% / +5.000% 补零；无持仓仍显 —），涨跌
   着色不变；相邻回归：同卡「距止盈线」与行动卡「关注浮盈」维持 1 位小数。
@@ -51,10 +51,10 @@
   清除；填 6（>5%）校验拦截不发请求；卡头费率文案随落库值切换。
 - E2E-536 P1 买入记录卡头生效申购费率（2026-12-23 六十轮）：自定义/零费率/
   类型近似三态文案，点费率打开设置弹窗，旧后端无字段不显示。
-- E2E-537 P0 版式四层分区与任务顺序（2026-12-24 六十一轮）：页头 → 计划参数条
-  （基础金额/期望月投/止盈点三个速调控件在条内）→「计划实况」（本期行动 →
-  当前这一轮 → 每期买入记录 → 止盈记录 → 规则口径）→「历史参考」（历史模拟
-  参考 → 止盈策略对比）的 DOM 与视觉顺序；页头三个页级按钮。
+- E2E-537 P0 版式三层分区与任务顺序（2026-12-24 六十一轮，六十二轮改）：页头
+  →「计划实况」（本期行动 → 当前这一轮 → 每期买入记录 → 止盈记录 → 规则
+  口径）→「历史参考」（历史模拟参考 → 止盈策略对比）的 DOM 与视觉顺序；计划
+  参数条已移除（页面无可编辑的计划参数控件，摘要只读）；页头三个页级按钮。
 - E2E-538 P1 当前浮盈主数与距止盈线进度条（六十一轮）：进度 = 浮盈 ÷ 止盈线
   钳制 0~100%（+5% / 线 20% → 25%；浮亏 → 0%；无持仓不渲染进度条）。
 - E2E-539 P1 对比表行高亮与净值图联动（六十一轮）：「最优」行淡绿底；当前图
@@ -69,6 +69,16 @@
   排；内容宽 ≤1060 对比表上下叠放；≤860 当前轮上下排；手机宽无横向溢出。
 - E2E-543 P1 止盈策略对比加载占位（六十一轮）：对比请求未回包期间显示
   「正在加载止盈策略对比…」（生产实测约 4 秒才回），回包后占位消失、卡片就位。
+- E2E-544 P0 设置弹窗并列期望月投钉住值与推算值（2026-12-24 六十二轮）：字段
+  预填钉住值，推算对照给出 基础×倍数、倍数来源、差额与「采用推算值」；页面
+  不再出现期望月投；纯查看不落库。
+- E2E-545 P0 不改期望月投直接保存不覆写钉住值（六十二轮）：倍数漂移后只改
+  费率 / 基础金额保存 → target 仍为原钉住值；点「采用推算值」后才落推算值，
+  且采用不反推基础金额。
+- E2E-546 P1 未钉住的计划期望月投跟随 基础×倍数（六十二轮）：基础改 2000 →
+  字段 1500→3000；编辑期间零写请求；保存带 target=3000。
+- E2E-547 P0 弹窗内期望月投联动不自反馈（六十二轮，五十轮回归的弹窗版）：
+  键入后反推一次即停、跨防抖周期不漂移；清空失焦回到 基础×倍数。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -415,19 +425,32 @@ class TestDcaPlanPage:
         assert qs["day"] == ["15"]
         assert qs["start"] == ["2026-11-15"]
 
-    def test_base_amount_input_on_page(self, servers, page, mock_plan):
-        """E2E-508（三十五轮追修，四十一轮适配落库默认）：初始按服务端返回回显
-        1000，页头「每期基础金额」输入框填 2000 → 防抖后请求带 base=2000，
-        URL 同步 base=2000。"""
+    def test_base_amount_editable_only_in_dialog(self, servers, page, mock_plan):
+        """E2E-508（三十五轮追修，六十二轮改）：页头参数条移除——页面上没有可编辑
+        的基础金额 / 期望月投 / 止盈点控件，摘要行只读回显落库的基础 1,000 元；
+        改基础金额只能走「设置计划」弹窗：填 2000 保存 → POST /config 带
+        base=2000 → 摘要行更新为 2,000 元。仅查看页面不产生任何写请求。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
-        box = page.get_by_role("spinbutton", name="每期基础金额")
-        expect(box).to_have_value("1000")
-        box.fill("2000")
-        box.press("Enter")                  # PrimeVue InputNumber 回车提交
-        page.wait_for_timeout(900)          # 400ms 防抖 + 请求余量
-        assert any("base=2000" in u for u in mock_plan), mock_plan
-        expect(page).to_have_url(re.compile(r"base=2000"))
+        head = page.get_by_role("heading", name="我的定投计划")
+        expect(head).to_contain_text("基础 1,000 元", timeout=10_000)
+        expect(head).to_contain_text("止盈 20%")
+        expect(page.locator("[data-plan-params]")).to_have_count(0)
+        expect(page.get_by_role("spinbutton", name="每期基础金额")).to_have_count(0)
+        expect(page.get_by_role("spinbutton", name="期望月投")).to_have_count(0)
+        expect(page.get_by_role("combobox", name="止盈点")).to_have_count(0)
+        assert not [c for c in mock_plan if isinstance(c, tuple)], "仅查看不应落库"
+
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        base_in.fill("2000")
+        base_in.press("Tab")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        cfg = [c for c in mock_plan if isinstance(c, tuple) and c[0] == "config"]
+        assert cfg and cfg[-1][1].get("base") == 2000, cfg
+        expect(head).to_contain_text("基础 2,000 元", timeout=10_000)
 
     def test_round_avg_monthly_multiple(self, servers, page,
                                         mock_plan_full):
@@ -624,10 +647,11 @@ class TestDcaPlanPage:
         assert not any(isinstance(c, tuple) and c[0] == "manual-buy"
                        for c in mock_plan_full)
 
-    def test_plan_tp_select_persists_and_reloads(self, servers, page):
-        """E2E-516（四十轮）：页头止盈点选择器 20%→25% → POST config 落库
-        → 提示已保存且页面止盈线同步 25%；切去其他页再点侧栏「定投计划」重进
-        （不带 ?tp=），选择器与页面仍回显 25%。"""
+    def test_plan_tp_change_in_dialog_persists_and_reloads(self, servers, page):
+        """E2E-516（四十轮，六十二轮改）：止盈点在「设置计划」弹窗里改——
+        20%→25% → 保存并生效 → POST /config 带完整参数 → 提示、页头摘要与
+        参考卡同步 25%；切去其他页再点侧栏「定投计划」重进（不带 ?tp=）、整页
+        刷新，页头摘要仍显示 25%，重开弹窗仍回显 25%。"""
         _, frontend_port = servers
         saved = {"tp": 0.20}
         config_calls = []
@@ -654,27 +678,44 @@ class TestDcaPlanPage:
         page.route("**/api/funds/dca/plan/config", handler)
 
         _open_plan(page, frontend_port)
-        sel = page.get_by_label("止盈点")
+        head = page.get_by_role("heading", name="我的定投计划")
+        expect(head).to_contain_text("止盈 20%", timeout=10_000)
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        sel = dlg.get_by_label("计划止盈点")
         expect(sel).to_have_value("0.2")
         sel.select_option("0.25")
-        expect(page.locator("p.note", has_text="已将止盈点设为 25%（已保存）")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        expect(page.locator("p.note.ps-status", has_text="止盈 25%")
               ).to_be_visible(timeout=10_000)
         expect(page.locator(".card", has_text="历史模拟参考")
               ).to_contain_text("止盈 25%")
-        assert config_calls == [{"code": "000311", "tp": 0.25}]
+        expect(head).to_contain_text("止盈 25%")
+        # 弹窗保存下发完整参数；该计划未钉住过期望月投 → 字段跟随 基础×倍数
+        # （1000 × 轮均倍数 1.5 = 1500）
+        assert config_calls == [{
+            "code": "000311", "method": "dd_ladder", "tp": 0.25, "base": 1000,
+            "buy_day": 10, "start": "2026-12-02", "set_active": True,
+            "target": 1500,
+        }]
 
         # 切走再点侧栏「定投计划」重进（无 ?tp=），仍回显已保存的 25%
         page.get_by_role("button", name="金融危机史").click()
         page.get_by_role("button", name="定投计划").click()
-        expect(page.get_by_role("heading", name="我的定投计划")).to_be_visible()
-        expect(page.get_by_label("止盈点")).to_have_value("0.25", timeout=10_000)
+        expect(head).to_be_visible()
+        expect(head).to_contain_text("止盈 25%", timeout=10_000)
         expect(page.locator(".card", has_text="历史模拟参考")
               ).to_contain_text("止盈 25%")
+        page.get_by_role("button", name="设置计划").click()
+        expect(page.get_by_role("dialog", name="定投计划设置")
+              .get_by_label("计划止盈点")).to_have_value("0.25")
+        page.get_by_role("button", name="取消").click()
 
         # 整页刷新无 ?tp= 重载，仍自动从服务端加载已保存的 25%
         page.goto(f"http://127.0.0.1:{frontend_port}/data/dca-plan")
-        expect(page.get_by_role("heading", name="我的定投计划")).to_be_visible()
-        expect(page.get_by_label("止盈点")).to_have_value("0.25", timeout=10_000)
+        expect(head).to_be_visible()
+        expect(head).to_contain_text("止盈 25%", timeout=10_000)
 
     def test_plan_tp_deeplink_overrides_saved(self, servers, page):
         """E2E-517（四十轮）：库内已保存 25%，通过深链接 ?tp=0.3 访问时
@@ -704,7 +745,9 @@ class TestDcaPlanPage:
         page.goto(f"http://127.0.0.1:{frontend_port}/data/dca-plan"
                   "?code=000311&tp=0.3")
         expect(page.get_by_role("heading", name="我的定投计划")).to_be_visible()
-        expect(page.get_by_label("止盈点")).to_have_value("0.3", timeout=10_000)
+        # 页头参数条已移除：深链接覆盖值显示在只读摘要里，不被库内的 25% 顶掉
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("止盈 30%", timeout=10_000)
         expect(page.locator(".card", has_text="历史模拟参考")
               ).to_contain_text("止盈 30%")
         assert any("tp=0.3" in u for u in get_urls), get_urls
@@ -806,14 +849,17 @@ class TestDcaPlanPage:
               ).to_contain_text("110030 易方达沪深300量化增强A")
         expect(page.get_by_role("heading", name="我的定投计划")
               ).to_contain_text("每月 15 号")
-        expect(page.get_by_label("止盈点")).to_have_value("0.25")
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("止盈 25%")
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("基础 2,000 元")
         assert any("q=110030" in u for u in search_urls)
         assert config_calls == [{
             "code": "110030", "method": "pl_ladder", "tp": 0.25,
             "base": 2000, "buy_day": 15, "start": "2026-11-15",
             "set_active": True,
-            # 五十七轮：弹窗期望月投未手改 → 钉保存时刻派生预览（新基础
-            # 2000×轮均倍数 1.5 = 3000），后续不随倍数漂移
+            # 未钉住过的计划：弹窗期望月投跟随 基础×倍数（新基础 2000 ×
+            # 轮均倍数 1.5 = 3000），保存时首次钉住（五十七轮语义，六十二轮保留）
             "target": 3000,
         }]
 
@@ -821,9 +867,10 @@ class TestDcaPlanPage:
         page.goto(f"http://127.0.0.1:{frontend_port}/data/dca-plan")
         expect(page.get_by_role("heading", name="我的定投计划")
               ).to_contain_text("110030 易方达沪深300量化增强A", timeout=10_000)
-        expect(page.get_by_label("止盈点")).to_have_value("0.25")
-        expect(page.get_by_role("spinbutton", name="每期基础金额")
-              ).to_have_value("2000")
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("基础 2,000 元", timeout=10_000)
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("止盈 25%")
 
     def test_plan_config_search_empty_and_validation(self, servers, page):
         """E2E-519（四十一轮）：搜不存在关键词显「未找到匹配基金」；金额填 50
@@ -954,114 +1001,6 @@ class TestDcaPlanPage:
         expect(dlg2).to_contain_text("110030 易方达沪深300量化增强A")
         assert nav_calls == ["000311", "110030"]
 
-    def test_target_monthly_derives_base_amount(self, servers, page,
-                                                mock_plan_full):
-        """E2E-524（四十五轮）：页头「期望月投」输入 3000 → 按止盈轮均月投入
-        倍数 1.5× 反推基础金额 = 3000 ÷ 1.5 = 2000 写入页头基础金额框 →
-        防抖后请求带 base=2000（GET 重查 + POST /config 落库）。"""
-        _, frontend_port = servers
-        _open_plan(page, frontend_port)
-        box = page.get_by_role("spinbutton", name="每期基础金额")
-        expect(box).to_have_value("1000")
-        target = page.get_by_role("spinbutton", name="期望月投")
-        target.click()
-        target.type("3000", delay=40)
-        # 反推：轮均倍数 1.5×（PLAN_BODY_FULL 第 1 轮 4500/3 期）→ 基础 2000
-        expect(box).to_have_value("2000", timeout=5_000)
-        page.wait_for_timeout(900)          # 400ms 防抖 + 请求余量
-        # POST /config 落库 base=2000（bt_calls 里 ("config", body) 元组）
-        cfg = [c for c in mock_plan_full
-               if isinstance(c, tuple) and c[0] == "config"]
-        assert cfg and cfg[-1][1].get("base") == 2000, cfg
-
-    def test_target_monthly_no_ping_pong_on_reload(self, servers, page,
-                                                   mock_plan_full):
-        """E2E-528（五十轮）：期望月投反推不得自反馈——键入 3000 反推基础
-        2000 落库后，防抖重查 loadDcaPlan 会先把计划体置 loading，倍数瞬时
-        退化为 1.0×；若反推在非 up 状态仍回写基础金额，会写成期望月投本身
-        并再次触发落库+重查（2026-12-06 用户实测：基础金额在 3000/7576 无限
-        横跳、页面持续闪烁——真实后端延迟下两个相位肉眼可见）。mock 后端
-        响应极快时横跳相位仅 ~10ms，但每 400ms 一次 POST /config + GET /plan
-        的循环不停——以「请求收敛停止」为断言：静置窗口内重查数不得增长。"""
-        _, frontend_port = servers
-        _open_plan(page, frontend_port)
-        gets = [0]
-        page.on("request", lambda r: gets.__setitem__(0, gets[0] + 1)
-                if re.search(r"/api/funds/dca/plan\?", r.url) else None)
-        box = page.get_by_role("spinbutton", name="每期基础金额")
-        expect(box).to_have_value("1000")
-        target = page.get_by_role("spinbutton", name="期望月投")
-        target.click()
-        target.type("3000", delay=40)
-        expect(box).to_have_value("2000", timeout=5_000)
-        # 首轮防抖落库+重查完成（含 bug 下的循环若干轮），进入静置观察
-        page.wait_for_timeout(1_200)
-        n1, c1 = gets[0], len([c for c in mock_plan_full
-                               if isinstance(c, tuple) and c[0] == "config"])
-        # 再等 3 个防抖周期：修复后链路收敛不再发请求；bug 下每 400ms 一轮
-        page.wait_for_timeout(1_200)
-        n2, c2 = gets[0], len([c for c in mock_plan_full
-                               if isinstance(c, tuple) and c[0] == "config"])
-        assert n2 == n1, f"重查请求未收敛：{n1} → {n2}（期望月投反推自反馈循环）"
-        assert c2 == c1, f"落库请求未收敛：{c1} → {c2}（期望月投反推自反馈循环）"
-        expect(box).to_have_value("2000")
-        cfg_bases = [c[1].get("base") for c in mock_plan_full
-                     if isinstance(c, tuple) and c[0] == "config"]
-        assert all(b == 2000 for b in cfg_bases), cfg_bases
-
-    def test_target_monthly_enabled_without_rounds(self, servers, page,
-                                                   mock_plan):
-        """E2E-525（四十八轮改）：无止盈轮次时「期望月投」用历史回测轮均倍数
-        反推——fixture 的 avg_round_monthly=1391 → 倍数 1.391×，填 1391 →
-        基础金额 = 1391 ÷ 1.391 ≈ 1000 → 防抖落库 `POST /config {base: 1000}`；
-        「止盈轮均月投入」卡仍显计划口径 1.00×（退化值）。"""
-        _, frontend_port = servers
-        _open_plan(page, frontend_port)
-        target = page.get_by_role("spinbutton", name="期望月投")
-        expect(target).to_be_enabled(timeout=5_000)
-        target.click()
-        target.type("1391", delay=40)
-        box = page.get_by_role("spinbutton", name="每期基础金额")
-        expect(box).to_have_value("1000", timeout=5_000)
-        page.wait_for_timeout(900)
-        cfg = [c for c in mock_plan
-               if isinstance(c, tuple) and c[0] == "config"]
-        assert cfg and cfg[-1][1].get("base") == 1000, cfg
-
-    def test_target_pin_display_overrides_derived(self, servers, page,
-                                                  mock_plan):
-        """E2E-532（五十七轮）：saved_prefs.target（期望月投钉住值）显示
-        优先于 基础×倍数 派生——桩 target=2894（派生值 round(1000×1.391)
-        =1391）→ 页头期望月投显示 2894、基础金额不受影响；纯显示不触发
-        /config 落库。"""
-        import json as _json
-        _, frontend_port = servers
-        seen = {"config": 0}
-
-        def pinned_handler(route):
-            b = _plan_body()
-            b["saved_prefs"] = {"tp": 0.2, "method": "dd_ladder",
-                                "base": 1000.0, "buy_day": 10,
-                                "start": "2026-12-02", "target": 2894.0}
-            route.fulfill(status=200, content_type="application/json",
-                          body=_json.dumps(b))
-
-        def config_handler(route):
-            seen["config"] += 1
-            route.fulfill(status=200, content_type="application/json",
-                          body=_json.dumps({"status": "up",
-                                            "code": "000311"}))
-
-        page.route("**/api/funds/dca/plan/config", config_handler)
-        page.route("**/api/funds/dca/plan*", pinned_handler)
-        _open_plan(page, frontend_port)
-        target = page.get_by_role("spinbutton", name="期望月投")
-        expect(target).to_have_value("2894", timeout=5_000)
-        box = page.get_by_role("spinbutton", name="每期基础金额")
-        expect(box).to_have_value("1000")
-        page.wait_for_timeout(700)
-        assert seen["config"] == 0, "钉住显示不应触发落库"
-
     def test_config_dialog_target_field_derives_base(self, servers, page,
                                                      mock_plan_full):
         """E2E-526（四十五轮追改）：「设置计划」弹窗内新增「期望月投（可选）」
@@ -1072,7 +1011,7 @@ class TestDcaPlanPage:
         page.get_by_role("button", name="设置计划").click()
         dlg = page.get_by_role("dialog", name="定投计划设置")
         expect(dlg).to_be_visible()
-        expect(dlg).to_contain_text("反推倍数 1.50×（已完成止盈轮次）")
+        expect(dlg).to_contain_text("反推倍数 1.5×（已完成止盈轮次）")
 
         target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
         expect(target_in).to_be_enabled()
@@ -1111,6 +1050,237 @@ class TestDcaPlanPage:
         cfg = [c for c in mock_plan
                if isinstance(c, tuple) and c[0] == "config"]
         assert cfg and cfg[-1][1].get("base") == 1000, cfg
+
+    def test_config_dialog_shows_pin_and_derived(self, servers, page):
+        """E2E-544（六十二轮）：「设置计划」弹窗并列展示期望月投的两个口径——
+        字段预填钉住值（saved_prefs.target=2894），下方「按当前倍数推算」给出
+        基础×倍数（1000 × 1.391 = 1391，倍数取自历史回测 1391 元 ÷ 1000 元）、
+        标出差额「比上方填写值少 1,503 元」并提供「采用推算值」；页面上不再出现
+        期望月投。纯查看不触发 POST /config。"""
+        _, frontend_port = servers
+        posts = []
+
+        def plan_handler(route):
+            if route.request.method == "POST":
+                posts.append(route.request.post_data)
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up", "code": "000311"}))
+                return
+            b = _plan_body(base_body=PLAN_BODY)   # 无止盈轮次 → 倍数取自历史回测 1.391×
+            b["saved_prefs"] = {"tp": 0.2, "method": "dd_ladder", "base": 1000.0,
+                                "buy_day": 10, "start": "2026-12-02",
+                                "target": 2894.0}
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        page.route("**/api/funds/dca/plan/config", plan_handler)
+
+        _open_plan(page, frontend_port)
+        head = page.get_by_role("heading", name="我的定投计划")
+        expect(head).to_contain_text("基础 1,000 元", timeout=10_000)
+        expect(head).not_to_contain_text("期望月投")
+        expect(head).not_to_contain_text("2,894")
+
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        expect(dlg).to_be_visible()
+        target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
+        expect(target_in).to_be_enabled()
+        expect(target_in).to_have_value("2894")
+        ref = dlg.locator("[data-cfg-target-ref]")
+        expect(ref.locator("[data-cfg-target-pin]")).to_have_text("已钉住 2,894 元")
+        # 倍数写够小数位：toFixed(2) 会把 1.391 显示成 1.39×，按公式心算对不上
+        # （整行精确匹配——带空格的否定断言会被空白规范化折成「1.39」而误命中）
+        expect(ref.locator("[data-cfg-target-derived]")).to_have_text(
+            re.compile(r"^基础 1,000 元 × 1\.391 ＝ 1,391 元$"))
+        expect(dlg.locator("label[for=dca-cfg-target]")).to_contain_text(
+            "反推倍数 1.391×（历史回测）")
+        expect(ref).to_contain_text("同策略全史回测")
+        expect(ref).to_contain_text("1,391 元 ÷ 回测基础 1,000 元")
+        expect(ref.locator("[data-cfg-target-diff]")).to_contain_text(
+            "比上方填写值少 1,503 元")
+        expect(dlg.get_by_role("button", name="采用推算值")).to_be_visible()
+        page.wait_for_timeout(700)
+        assert posts == [], "仅打开弹窗查看不应落库"
+
+    def test_config_dialog_untouched_save_keeps_pin(self, servers, page):
+        """E2E-545（六十二轮，钉住值被静默改写的回归）：计划已钉住期望月投
+        2894，而当前倍数已漂移到 1.391×（推算值 1391）——打开「设置计划」只改
+        实际申购费率（期望月投一个字没动）保存 → POST /config 的 target 仍是
+        2894（旧逻辑「没手改 → 钉派生预览」会把它改写成 1391）；只改基础金额
+        保存，钉住值同样不动；点「采用推算值」后再保存才落推算值，且「采用」
+        不反推、不改基础金额。"""
+        _, frontend_port = servers
+        state = {"target": 2894.0, "sub_rate": None, "base": 1000.0}
+        posts = []
+
+        def plan_handler(route):
+            if route.request.method == "POST":
+                body = json.loads(route.request.post_data or "{}")
+                posts.append(body)
+                for k in ("target", "base"):
+                    if body.get(k) is not None:
+                        state[k] = body[k]
+                if "sub_rate" in body:
+                    state["sub_rate"] = body["sub_rate"]
+                route.fulfill(status=200, content_type="application/json",
+                              body=json.dumps({"status": "up", "code": "000311"}))
+                return
+            b = _plan_body(base_body=PLAN_BODY)
+            b["plan"]["base"] = state["base"]
+            b["plan"]["sub_rate"] = (state["sub_rate"] if state["sub_rate"] is not None
+                                     else 0.0015)
+            b["plan"]["sub_rate_custom"] = state["sub_rate"] is not None
+            b["saved_prefs"] = {"target": state["target"],
+                                "sub_rate": state["sub_rate"]}
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        page.route("**/api/funds/dca/plan/config", plan_handler)
+        full = {"code": "000311", "method": "dd_ladder", "tp": 0.2, "base": 1000,
+                "buy_day": 10, "start": "2026-12-02", "set_active": True,
+                "target": 2894}
+
+        _open_plan(page, frontend_port)
+
+        # ① 只改实际申购费率：期望月投没动 → target 仍是钉住的 2894
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        expect(target_in).to_have_value("2894")
+        sub_in = dlg.get_by_role("spinbutton", name="实际申购费率")
+        sub_in.fill("0.12")
+        sub_in.press("Tab")
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        assert len(posts) == 1, posts
+        assert {k: v for k, v in posts[0].items() if k != "sub_rate"} == full, posts[0]
+        assert abs(posts[0]["sub_rate"] - 0.0012) < 1e-9, posts[0]
+
+        # ② 只改基础金额 1000 → 2000：有钉住值，字段不跟随（推算值 2782 只作对照）
+        page.get_by_role("button", name="设置计划").click()
+        expect(target_in).to_have_value("2894")
+        base_in.fill("2000")
+        base_in.press("Tab")
+        expect(target_in).to_have_value("2894")
+        ref = dlg.locator("[data-cfg-target-ref]")
+        expect(ref.locator("[data-cfg-target-derived]")).to_contain_text(
+            "基础 2,000 元 × 1.391")
+        expect(ref.locator("[data-cfg-target-diff]")).to_contain_text(
+            "比上方填写值少 112 元")        # 2782 − 2894
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        assert len(posts) == 2, posts
+        assert posts[1] == {**full, "base": 2000}, posts[1]   # 不带 sub_rate（未改）
+
+        # ③ 点「采用推算值」→ 字段 2782、基础金额仍是 2000（不反推）→ 保存落 2782
+        page.get_by_role("button", name="设置计划").click()
+        expect(base_in).to_have_value("2000")
+        expect(target_in).to_have_value("2894")
+        dlg.get_by_role("button", name="采用推算值").click()
+        expect(target_in).to_have_value("2782")
+        page.wait_for_timeout(900)                     # 若有反推回写，此时基础金额会变
+        expect(base_in).to_have_value("2000")
+        expect(ref.locator("[data-cfg-target-diff]")).to_have_text("与上方填写值一致")
+        expect(dlg.get_by_role("button", name="采用推算值")).to_have_count(0)
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        assert len(posts) == 3, posts
+        assert posts[2] == {**full, "base": 2000, "target": 2782}, posts[2]
+
+        # ④ 重开：字段与「已钉住」都是新值 2782，推算对照一致
+        page.get_by_role("button", name="设置计划").click()
+        expect(target_in).to_have_value("2782")
+        expect(ref.locator("[data-cfg-target-pin]")).to_have_text("已钉住 2,782 元")
+        expect(ref.locator("[data-cfg-target-diff]")).to_have_text("与上方填写值一致")
+        dlg.get_by_role("button", name="取消").click()
+
+    def test_config_dialog_unpinned_target_follows_base(self, servers, page,
+                                                         mock_plan_full):
+        """E2E-546（六十二轮）：没有钉住值的计划，弹窗期望月投跟随
+        基础×倍数（五十七轮语义保留）——初始 1000 × 1.5 = 1500、标「尚未钉住」；
+        基础改 2000 → 字段自动变 3000；编辑期间不发任何写请求；保存 →
+        POST /config 带 base=2000、target=3000（首次钉住）。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
+        expect(target_in).to_have_value("1500")
+        expect(dlg.locator("[data-cfg-target-pin]")).to_have_text("尚未钉住")
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        base_in.fill("2000")
+        base_in.press("Tab")
+        expect(target_in).to_have_value("3000")
+        expect(dlg.locator("[data-cfg-target-diff]")).to_have_text(
+            "与上方填写值一致")
+        page.wait_for_timeout(600)
+        assert not [c for c in mock_plan_full if isinstance(c, tuple)], \
+            "弹窗内编辑不应落库"
+        dlg.get_by_role("button", name="保存并生效").click()
+        expect(dlg).to_be_hidden(timeout=10_000)
+        cfg = [c for c in mock_plan_full
+               if isinstance(c, tuple) and c[0] == "config"]
+        assert cfg and cfg[-1][1]["base"] == 2000, cfg
+        assert cfg[-1][1]["target"] == 3000, cfg
+
+    def test_config_dialog_target_no_self_feedback(self, servers, page,
+                                                    mock_plan):
+        """E2E-547（六十二轮，五十轮自反馈回归的弹窗版）：弹窗内期望月投 ↔
+        基础金额的联动只在用户输入那一刻做一次——键入 2000 → 基础反推为
+        round(2000 ÷ 1.391) = 1438，之后静置多个防抖周期基础金额不得漂移
+        （若由派生值再反推：1438 × 1.391 → 2000 → 反推 1439 … 步步漂）；
+        点「采用推算值」只改字段、不动基础金额；清空字段失焦 → 回到
+        基础×倍数；全程零写请求。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        page.get_by_role("button", name="设置计划").click()
+        dlg = page.get_by_role("dialog", name="定投计划设置")
+        target_in = dlg.get_by_role("spinbutton", name="期望月投金额")
+        base_in = dlg.get_by_role("spinbutton", name="计划基础金额")
+        diff = dlg.locator("[data-cfg-target-diff]")
+        expect(target_in).to_have_value("1391")           # 1000 × 1.391
+
+        # ① 键入 2000 → 反推一次即停
+        target_in.click()
+        target_in.type("2000", delay=40)
+        expect(base_in).to_have_value("1438", timeout=5_000)
+        page.wait_for_timeout(1_500)
+        expect(base_in).to_have_value("1438")
+        expect(target_in).to_have_value("2000")
+        expect(diff).to_have_text("与上方填写值一致")     # 1438 × 1.391 = 2000
+
+        # ② 手改后再改基础（explicit 态）：字段不动，推算值变，出现「采用推算值」
+        base_in.click()
+        base_in.fill("1930")
+        base_in.press("Tab")
+        expect(target_in).to_have_value("2000")
+        expect(diff).to_contain_text("比上方填写值多 685 元")   # 2685 − 2000
+        dlg.get_by_role("button", name="采用推算值").click()
+        expect(target_in).to_have_value("2685")
+        page.wait_for_timeout(1_200)                      # 若反推回写：基础会变 1931、1932…
+        expect(base_in).to_have_value("1930")
+        expect(diff).to_have_text("与上方填写值一致")
+
+        # ③ 清空字段失焦 → 回到 follow：字段 = 基础×倍数，并重新跟随基础金额
+        base_in.click()
+        base_in.fill("1000")
+        base_in.press("Tab")
+        expect(target_in).to_have_value("2685")           # explicit：先不动
+        expect(diff).to_contain_text("比上方填写值少 1,294 元")  # 2685 − 1391
+        target_in.click()
+        target_in.fill("")
+        target_in.press("Tab")
+        expect(target_in).to_have_value("1391")           # 1000 × 1.391
+        base_in.click()
+        base_in.fill("2000")
+        base_in.press("Tab")
+        expect(target_in).to_have_value("2782")           # 跟随：2000 × 1.391
+        assert not [c for c in mock_plan if isinstance(c, tuple)], "不应落库"
+        dlg.get_by_role("button", name="取消").click()
 
     def test_current_profit_rate_three_decimals(self, servers, page,
                                                 mock_plan):
@@ -1589,19 +1759,19 @@ def _top(page, selector):
 
 
 class TestDcaPlanLayout:
-    def test_four_layer_zones_in_task_order(self, servers, page, mock_plan_full,
-                                            mock_tp_compare):
-        """E2E-537：页头 → 计划参数条 → 计划实况（行动·当前轮·买入·止盈·口径）
-        → 历史参考（模拟参考·策略对比）。三个速调控件收进参数条；页头只剩标题
-        与三个页级按钮；止盈记录紧跟买入记录、排在策略对比之前。"""
+    def test_three_layer_zones_in_task_order(self, servers, page, mock_plan_full,
+                                             mock_tp_compare):
+        """E2E-537（六十一轮，六十二轮改）：页头 → 计划实况（行动·当前轮·买入·
+        止盈·口径）→ 历史参考（模拟参考·策略对比）。计划参数条已移除：页面上
+        没有可编辑的计划参数控件，页头摘要只读回显基础金额与止盈点；页头只剩
+        标题与三个页级按钮；止盈记录紧跟买入记录、排在策略对比之前。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
         root = page.locator(".dca-plan-page")
         expect(root).to_be_visible()
 
-        # 四层：DOM 顺序与视觉顺序一致
-        layers = [".ps-head", "[data-plan-params]",
-                  '[data-plan-zone="live"]', '[data-plan-zone="ref"]']
+        # 三层：DOM 顺序与视觉顺序一致
+        layers = [".ps-head", '[data-plan-zone="live"]', '[data-plan-zone="ref"]']
         for a, b in zip(layers, layers[1:]):
             assert _precedes(page, a, b), f"{a} 应先于 {b}"
             assert _top(page, a) < _top(page, b), f"{a} 应在 {b} 上方"
@@ -1611,16 +1781,16 @@ class TestDcaPlanLayout:
         for a, b in zip(live, live[1:]):
             assert _precedes(page, a, b), f"{a} 应先于 {b}"
             assert _top(page, a) < _top(page, b), f"{a} 应在 {b} 上方"
-        # 参考区内：模拟参考 → 策略对比；止盈记录在策略对比之前（改版前被夹在中间）
+        # 参考区内：模拟参考 → 策略对比；止盈记录在策略对比之前（六十一轮前被夹在中间）
         assert _precedes(page, "[data-plan-ref]", "[data-tp-compare]")
         assert _top(page, "[data-plan-tps]") < _top(page, "[data-plan-ref]")
         assert _top(page, "[data-plan-ref]") < _top(page, "[data-tp-compare]")
 
-        # 三个速调控件都在参数条内；页头是标题 + 三个页级按钮
-        params = page.locator("[data-plan-params]")
-        expect(params.get_by_label("止盈点")).to_be_visible()
-        expect(params.get_by_role("spinbutton", name="每期基础金额")).to_be_visible()
-        expect(params.get_by_role("spinbutton", name="期望月投")).to_be_visible()
+        # 计划参数条已移除：基础金额 / 期望月投 / 止盈点只能在「设置计划」弹窗里改
+        expect(page.locator("[data-plan-params]")).to_have_count(0)
+        expect(page.get_by_role("spinbutton", name="每期基础金额")).to_have_count(0)
+        expect(page.get_by_role("spinbutton", name="期望月投")).to_have_count(0)
+        expect(page.get_by_role("combobox", name="止盈点")).to_have_count(0)
         head = page.locator(".ps-head")
         expect(head.get_by_role("button", name="净值走势")).to_be_visible()
         expect(head.get_by_role("button", name="运行回测")).to_be_visible()
@@ -1628,11 +1798,13 @@ class TestDcaPlanLayout:
             re.compile(r"\bbtn-primary\b"))
         expect(head.get_by_role("button")).to_have_count(3)
         expect(head.locator("input, select")).to_have_count(0)
-        # 计划摘要仍属于标题（基金、每月几号、起投日）
-        expect(head.get_by_role("heading", name="我的定投计划")).to_contain_text(
-            "000311 景顺长城沪深300指数增强A")
-        expect(head.get_by_role("heading", name="我的定投计划")).to_contain_text(
-            "每月 10 号")
+        # 计划摘要（只读）仍属于标题：基金、基础金额、每月几号、止盈点、起投日、净值截至日
+        title = head.get_by_role("heading", name="我的定投计划")
+        for text in ("000311 景顺长城沪深300指数增强A", "基础 1,000 元", "每月 10 号",
+                     "止盈 20%", "2026-12-02 起投"):
+            expect(title).to_contain_text(text)
+        expect(page.locator("[data-plan-nav-end]")).to_contain_text(
+            "净值数据截至 2027-04-30")
 
     def test_tp_progress_track_follows_profit_and_line(self, servers, page):
         """E2E-538：进度条填充比例 = 当前浮盈 ÷ 止盈线，钳制 0~100%；只画既有
@@ -1873,7 +2045,9 @@ class TestDcaPlanLayout:
         assert page.evaluate(
             "() => { const c = document.querySelector('.content');"
             " return c.scrollWidth <= c.clientWidth + 1 }"), "手机宽出现横向溢出"
-        expect(page.get_by_role("spinbutton", name="每期基础金额")).to_be_visible()
+        expect(page.get_by_role("heading", name="我的定投计划")
+              ).to_contain_text("基础 1,000 元")     # 摘要只读，手机宽同样可见
+        expect(page.get_by_role("button", name="设置计划")).to_be_visible()
 
     def test_tp_compare_loading_placeholder(self, servers, page, mock_plan):
         """E2E-543：止盈策略对比请求未回包期间显示加载占位（生产实测该查询约 4 秒
