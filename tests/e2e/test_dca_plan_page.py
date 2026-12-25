@@ -51,8 +51,8 @@
   清除；填 6（>5%）校验拦截不发请求；卡头费率文案随落库值切换。
 - E2E-536 P1 买入记录卡头生效申购费率（2026-12-23 六十轮）：自定义/零费率/
   类型近似三态文案，点费率打开设置弹窗，旧后端无字段不显示。
-- E2E-537 P0 版式三层分区与任务顺序（2026-12-24 六十一轮，六十二轮改）：页头
-  →「计划实况」（本期行动 → 当前这一轮 → 每期买入记录 → 止盈记录 → 规则
+- E2E-537 P0 版式三层分区与任务顺序（2026-12-24 六十一轮，六十二/六十三轮改）：页头
+  →「计划实况」（当前这一轮 → 本期行动 → 每期买入记录 → 止盈记录 → 规则
   口径）→「历史参考」（历史模拟参考 → 止盈策略对比）的 DOM 与视觉顺序；计划
   参数条已移除（页面无可编辑的计划参数控件，摘要只读）；页头三个页级按钮。
 - E2E-538 P1 当前浮盈主数与距止盈线进度条（六十一轮）：进度 = 浮盈 ÷ 止盈线
@@ -1761,8 +1761,8 @@ def _top(page, selector):
 class TestDcaPlanLayout:
     def test_three_layer_zones_in_task_order(self, servers, page, mock_plan_full,
                                              mock_tp_compare):
-        """E2E-537（六十一轮，六十二轮改）：页头 → 计划实况（行动·当前轮·买入·
-        止盈·口径）→ 历史参考（模拟参考·策略对比）。计划参数条已移除：页面上
+        """E2E-537（六十一轮，六十二/六十三轮改）：页头 → 计划实况（当前轮·行动·
+        买入·止盈·口径）→ 历史参考（模拟参考·策略对比）。计划参数条已移除：页面上
         没有可编辑的计划参数控件，页头摘要只读回显基础金额与止盈点；页头只剩
         标题与三个页级按钮；止盈记录紧跟买入记录、排在策略对比之前。"""
         _, frontend_port = servers
@@ -1775,8 +1775,8 @@ class TestDcaPlanLayout:
         for a, b in zip(layers, layers[1:]):
             assert _precedes(page, a, b), f"{a} 应先于 {b}"
             assert _top(page, a) < _top(page, b), f"{a} 应在 {b} 上方"
-        # 实况区内：行动 → 当前轮 → 买入记录 → 止盈记录 → 规则口径
-        live = ['[data-plan-action]', '[data-plan-round]', '[data-plan-buys]',
+        # 实况区内（六十三轮起当前轮在前）：当前轮 → 行动 → 买入记录 → 止盈记录 → 规则口径
+        live = ['[data-plan-round]', '[data-plan-action]', '[data-plan-buys]',
                 '[data-plan-tps]', '[data-plan-rules]']
         for a, b in zip(live, live[1:]):
             assert _precedes(page, a, b), f"{a} 应先于 {b}"

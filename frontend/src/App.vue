@@ -5486,6 +5486,8 @@ watch(
                六十二轮（2026-12-24）：页头下的计划参数条（基础金额/期望月投/
                止盈点速调）移除——计划参数统一在「设置计划」弹窗里改、点保存才
                落库；期望月投的钉住值与「基础×倍数」推算值并列显示在弹窗内
+               六十三轮（2026-12-25）：计划实况区内「当前这一轮」提到「本期行动」
+               之前——浮盈/距止盈线是每天最想先看的数字，行动指引与净值锚点随后
                ===== -->
           <template v-else-if="activeNav === 'dcaPlan'">
             <div class="dca-plan-page">
@@ -5520,6 +5522,68 @@ watch(
                     <h3 class="ps-zone-title">计划实况</h3>
                     <span class="ps-zone-desc">按引擎原规则重放「起始日 + 每月 {{ dcaPlanDay }} 号」这份计划</span>
                   </div>
+
+                  <!-- 当前这一轮：浮盈主数 + 距止盈线进度 + 轮内资金/时间线 + 计划累计 -->
+                  <section class="card ps-card" data-plan-round>
+                    <header class="ps-card-head">
+                      <h3 class="ps-card-title">当前这一轮</h3>
+                    </header>
+                    <div class="ps-card-body ps-round-body">
+                      <div class="dc-item ps-cell ps-hero" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈。市值按净值口径：申购净额 ÷ 成交日单位净值 × 最新单位净值（与基金 APP「份额 × 最新净值」同式），申购费率见「每期买入记录」">
+                        <div class="dc-label">当前浮盈<span class="ps-hint ps-hint--inline" v-if="dcaTpProgress == null">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
+                        <div class="dc-value"><span v-if="dcaPlan.body.state.profit_rate != null"
+                          :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct3(dcaPlan.body.state.profit_rate) }}</span><span v-else class="ps-na">—</span></div>
+                        <template v-if="dcaTpProgress != null">
+                          <div class="ps-tp-track" aria-hidden="true"><i class="ps-tp-fill"
+                            :style="{ '--tp-p': dcaTpProgress / 100 }"></i></div>
+                          <div class="ps-tp-ends"><span>0% 回本</span><span>止盈线 {{ pct0(dcaPlanTp) }}</span></div>
+                        </template>
+                      </div>
+                      <div class="dc-grid ps-cells ps-cells-4">
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">本轮已投入</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.invested != null ? fmt(dcaPlan.body.state.invested) + ' 元' : '—' }}</div>
+                          <div class="ps-hint">当前轮累计投入</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="当前轮持仓按最新净值折算的市值（扣赎回费前）">
+                          <div class="dc-label">当前市值</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.value ? fmt(dcaPlan.body.state.value) + ' 元' : '—' }}</div>
+                          <div class="ps-hint">按最新净值折算 · 扣赎回费前</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="距止盈线还差多少个百分点（负数=已越线）">
+                          <div class="dc-label">距止盈线</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
+                          <div class="ps-hint">浮盈口径</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">计划轮次</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.rounds + 1 }}<span class="ps-hint ps-hint--inline">（进行中）</span></div>
+                          <div class="ps-hint">已止盈 {{ dcaPlan.body.state.rounds }} 轮</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">本轮开始日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.state.round_start || '—' }}</div>
+                          <div class="ps-hint">上次止盈后首个扣款日</div>
+                        </div>
+                        <div class="dc-item ps-cell">
+                          <div class="dc-label">上次止盈日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.state.last_tp || '—' }}</div>
+                          <div class="ps-hint">{{ dcaPlan.body.state.last_tp ? '上一轮触及止盈线的净值日' : '从未止盈显示 —' }}</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">
+                          <div class="dc-label">已落袋收益</div>
+                          <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) > 0 ? 'chg-up' : (dcaPlan.body.state.realized || 0) < 0 ? 'chg-down' : ''">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
+                          <div class="ps-hint">计划窗口 · 已止盈轮次合计</div>
+                        </div>
+                        <div class="dc-item ps-cell"
+                          :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对落库基础金额（${fmt(dcaPlan.body.plan.base)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
+                          <div class="dc-label">止盈轮均月投入</div>
+                          <div class="dc-value">{{ dcaPlanRoundStats ? dcaPlanRoundStats.avgMult.toFixed(2) + '×' : '—' }}</div>
+                          <div class="ps-hint">{{ dcaPlanRoundStats ? `÷ 基础 ${fmt(dcaPlan.body.plan.base)} 元 · 月均 ${fmt(Math.round(dcaPlanRoundStats.avgMonthly))} 元` : '尚无止盈轮次' }}</div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
 
                   <!-- 本期行动 -->
                   <section class="card ps-card" data-plan-action>
@@ -5594,68 +5658,6 @@ watch(
                             <div class="dc-value mono">{{ dcaPlan.body.nav_info.base_adj_nav != null ? dcaPlan.body.nav_info.base_adj_nav.toFixed(4) : '—' }}</div>
                             <div class="ps-hint">首日单位净值 <span class="mono">{{ dcaPlan.body.nav_info.base_unit_nav != null ? dcaPlan.body.nav_info.base_unit_nav.toFixed(4) : '—' }}</span></div>
                           </div>
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-
-                  <!-- 当前这一轮：浮盈主数 + 距止盈线进度 + 轮内资金/时间线 + 计划累计 -->
-                  <section class="card ps-card" data-plan-round>
-                    <header class="ps-card-head">
-                      <h3 class="ps-card-title">当前这一轮</h3>
-                    </header>
-                    <div class="ps-card-body ps-round-body">
-                      <div class="dc-item ps-cell ps-hero" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈。市值按净值口径：申购净额 ÷ 成交日单位净值 × 最新单位净值（与基金 APP「份额 × 最新净值」同式），申购费率见「每期买入记录」">
-                        <div class="dc-label">当前浮盈<span class="ps-hint ps-hint--inline" v-if="dcaTpProgress == null">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
-                        <div class="dc-value"><span v-if="dcaPlan.body.state.profit_rate != null"
-                          :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct3(dcaPlan.body.state.profit_rate) }}</span><span v-else class="ps-na">—</span></div>
-                        <template v-if="dcaTpProgress != null">
-                          <div class="ps-tp-track" aria-hidden="true"><i class="ps-tp-fill"
-                            :style="{ '--tp-p': dcaTpProgress / 100 }"></i></div>
-                          <div class="ps-tp-ends"><span>0% 回本</span><span>止盈线 {{ pct0(dcaPlanTp) }}</span></div>
-                        </template>
-                      </div>
-                      <div class="dc-grid ps-cells ps-cells-4">
-                        <div class="dc-item ps-cell">
-                          <div class="dc-label">本轮已投入</div>
-                          <div class="dc-value">{{ dcaPlan.body.state.invested != null ? fmt(dcaPlan.body.state.invested) + ' 元' : '—' }}</div>
-                          <div class="ps-hint">当前轮累计投入</div>
-                        </div>
-                        <div class="dc-item ps-cell" title="当前轮持仓按最新净值折算的市值（扣赎回费前）">
-                          <div class="dc-label">当前市值</div>
-                          <div class="dc-value">{{ dcaPlan.body.state.value ? fmt(dcaPlan.body.state.value) + ' 元' : '—' }}</div>
-                          <div class="ps-hint">按最新净值折算 · 扣赎回费前</div>
-                        </div>
-                        <div class="dc-item ps-cell" title="距止盈线还差多少个百分点（负数=已越线）">
-                          <div class="dc-label">距止盈线</div>
-                          <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
-                          <div class="ps-hint">浮盈口径</div>
-                        </div>
-                        <div class="dc-item ps-cell">
-                          <div class="dc-label">计划轮次</div>
-                          <div class="dc-value">{{ dcaPlan.body.state.rounds + 1 }}<span class="ps-hint ps-hint--inline">（进行中）</span></div>
-                          <div class="ps-hint">已止盈 {{ dcaPlan.body.state.rounds }} 轮</div>
-                        </div>
-                        <div class="dc-item ps-cell">
-                          <div class="dc-label">本轮开始日</div>
-                          <div class="dc-value mono">{{ dcaPlan.body.state.round_start || '—' }}</div>
-                          <div class="ps-hint">上次止盈后首个扣款日</div>
-                        </div>
-                        <div class="dc-item ps-cell">
-                          <div class="dc-label">上次止盈日</div>
-                          <div class="dc-value mono">{{ dcaPlan.body.state.last_tp || '—' }}</div>
-                          <div class="ps-hint">{{ dcaPlan.body.state.last_tp ? '上一轮触及止盈线的净值日' : '从未止盈显示 —' }}</div>
-                        </div>
-                        <div class="dc-item ps-cell" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">
-                          <div class="dc-label">已落袋收益</div>
-                          <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) > 0 ? 'chg-up' : (dcaPlan.body.state.realized || 0) < 0 ? 'chg-down' : ''">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
-                          <div class="ps-hint">计划窗口 · 已止盈轮次合计</div>
-                        </div>
-                        <div class="dc-item ps-cell"
-                          :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对落库基础金额（${fmt(dcaPlan.body.plan.base)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
-                          <div class="dc-label">止盈轮均月投入</div>
-                          <div class="dc-value">{{ dcaPlanRoundStats ? dcaPlanRoundStats.avgMult.toFixed(2) + '×' : '—' }}</div>
-                          <div class="ps-hint">{{ dcaPlanRoundStats ? `÷ 基础 ${fmt(dcaPlan.body.plan.base)} 元 · 月均 ${fmt(Math.round(dcaPlanRoundStats.avgMonthly))} 元` : '尚无止盈轮次' }}</div>
                         </div>
                       </div>
                     </div>
@@ -8269,9 +8271,9 @@ body {
   .dca-matrix-wrap .dca-matrix { min-width: 560px; }
 }
 
-/* ===== 定投计划页版式（2026-12-24 六十一轮重排，六十二轮移除计划参数条）：
-   ①页头 ②计划实况（本期行动·当前这一轮·记录·规则口径）③历史参考（模拟
-   参考·策略对比）。只管版式：类名统一 ps- 前缀并限定在 .dca-plan-page 下，
+/* ===== 定投计划页版式（2026-12-24 六十一轮重排，六十二轮移除计划参数条，
+   六十三轮起计划实况区内当前轮在前）：①页头 ②计划实况（当前这一轮·本期
+   行动·记录·规则口径）③历史参考（模拟参考·策略对比）。只管版式：类名统一 ps- 前缀并限定在 .dca-plan-page 下，
    不动其他页共用的 .dc-* / .card / .src-seg-btn 规则。页根声明 container-type，
    窄容器用容器查询折行（侧栏折叠也会改变内容宽，比视口媒体查询贴切） ===== */
 .dca-plan-page { container-type: inline-size; display: flex; flex-direction: column; gap: 12px; }
