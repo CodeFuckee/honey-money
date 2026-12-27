@@ -5520,7 +5520,6 @@ watch(
                 <section class="ps-zone" data-plan-zone="live">
                   <div class="ps-zone-head">
                     <h3 class="ps-zone-title">计划实况</h3>
-                    <span class="ps-zone-desc">按引擎原规则重放「起始日 + 每月 {{ dcaPlanDay }} 号」这份计划</span>
                   </div>
 
                   <!-- 当前这一轮：浮盈主数 + 距止盈线进度 + 轮内资金/时间线 + 计划累计 -->
