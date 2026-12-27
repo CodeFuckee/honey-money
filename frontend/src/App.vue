@@ -5488,6 +5488,13 @@ watch(
                落库；期望月投的钉住值与「基础×倍数」推算值并列显示在弹窗内
                六十三轮（2026-12-25）：计划实况区内「当前这一轮」提到「本期行动」
                之前——浮盈/距止盈线是每天最想先看的数字，行动指引与净值锚点随后
+               六十五轮（2026-12-27）信息分层：不再所有数字同权平铺——①当前轮格
+               拆两层（第一行距止盈线·已投入·市值·落袋，第二行轮次·起止日·
+               月投入 ps-cell-dim 降级 14px 灰调）②本期预估金额 ps-cell-key
+               加重 22px ③行动指引去灰框改一行小注 ④净值锚点与历史参考
+               ps-compact 紧凑化（说明并入数值同行）⑤策略对比表压行距、图
+               高 360→320、卡头 48→44。DOM 顺序与 E2E 钩子不动，仅格内排布
+               与样式
                ===== -->
           <template v-else-if="activeNav === 'dcaPlan'">
             <div class="dca-plan-page">
@@ -5538,7 +5545,14 @@ watch(
                           <div class="ps-tp-ends"><span>0% 回本</span><span>止盈线 {{ pct0(dcaPlanTp) }}</span></div>
                         </template>
                       </div>
+                      <!-- 六十五轮：同权平铺拆两层——第一行核心 4 格（距止盈线·已投入·
+                           市值·落袋），第二行参考 4 格（轮次·起止日·月投入）ps-cell-dim 降级 -->
                       <div class="dc-grid ps-cells ps-cells-4">
+                        <div class="dc-item ps-cell" title="距止盈线还差多少个百分点（负数=已越线）">
+                          <div class="dc-label">距止盈线</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
+                          <div class="ps-hint">浮盈口径</div>
+                        </div>
                         <div class="dc-item ps-cell">
                           <div class="dc-label">本轮已投入</div>
                           <div class="dc-value">{{ dcaPlan.body.state.invested != null ? fmt(dcaPlan.body.state.invested) + ' 元' : '—' }}</div>
@@ -5549,32 +5563,27 @@ watch(
                           <div class="dc-value">{{ dcaPlan.body.state.value ? fmt(dcaPlan.body.state.value) + ' 元' : '—' }}</div>
                           <div class="ps-hint">按最新净值折算 · 扣赎回费前</div>
                         </div>
-                        <div class="dc-item ps-cell" title="距止盈线还差多少个百分点（负数=已越线）">
-                          <div class="dc-label">距止盈线</div>
-                          <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
-                          <div class="ps-hint">浮盈口径</div>
-                        </div>
-                        <div class="dc-item ps-cell">
-                          <div class="dc-label">计划轮次</div>
-                          <div class="dc-value">{{ dcaPlan.body.state.rounds + 1 }}<span class="ps-hint ps-hint--inline">（进行中）</span></div>
-                          <div class="ps-hint">已止盈 {{ dcaPlan.body.state.rounds }} 轮</div>
-                        </div>
-                        <div class="dc-item ps-cell">
-                          <div class="dc-label">本轮开始日</div>
-                          <div class="dc-value mono">{{ dcaPlan.body.state.round_start || '—' }}</div>
-                          <div class="ps-hint">上次止盈后首个扣款日</div>
-                        </div>
-                        <div class="dc-item ps-cell">
-                          <div class="dc-label">上次止盈日</div>
-                          <div class="dc-value mono">{{ dcaPlan.body.state.last_tp || '—' }}</div>
-                          <div class="ps-hint">{{ dcaPlan.body.state.last_tp ? '上一轮触及止盈线的净值日' : '从未止盈显示 —' }}</div>
-                        </div>
                         <div class="dc-item ps-cell" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">
                           <div class="dc-label">已落袋收益</div>
                           <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) > 0 ? 'chg-up' : (dcaPlan.body.state.realized || 0) < 0 ? 'chg-down' : ''">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
                           <div class="ps-hint">计划窗口 · 已止盈轮次合计</div>
                         </div>
-                        <div class="dc-item ps-cell"
+                        <div class="dc-item ps-cell ps-cell-dim">
+                          <div class="dc-label">计划轮次</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.rounds + 1 }}<span class="ps-hint ps-hint--inline">（进行中）</span></div>
+                          <div class="ps-hint">已止盈 {{ dcaPlan.body.state.rounds }} 轮</div>
+                        </div>
+                        <div class="dc-item ps-cell ps-cell-dim">
+                          <div class="dc-label">本轮开始日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.state.round_start || '—' }}</div>
+                          <div class="ps-hint">上次止盈后首个扣款日</div>
+                        </div>
+                        <div class="dc-item ps-cell ps-cell-dim">
+                          <div class="dc-label">上次止盈日</div>
+                          <div class="dc-value mono">{{ dcaPlan.body.state.last_tp || '—' }}</div>
+                          <div class="ps-hint">{{ dcaPlan.body.state.last_tp ? '上一轮触及止盈线的净值日' : '从未止盈显示 —' }}</div>
+                        </div>
+                        <div class="dc-item ps-cell ps-cell-dim"
                           :title="dcaPlanRoundStats ? `已完成止盈的 ${dcaPlanRoundStats.rounds} 轮中，每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对落库基础金额（${fmt(dcaPlan.body.plan.base)} 元）的平均倍数——反映回撤加码在整轮持有期的平均投入强度（1.0×=整轮按基础金额投入）` : '首次止盈后显示：已完成止盈轮次中每轮「轮内总投入 ÷ 轮内扣款期数」的月均投入相对基础金额的平均倍数'">
                           <div class="dc-label">止盈轮均月投入</div>
                           <div class="dc-value">{{ dcaPlanRoundStats ? dcaPlanRoundStats.avgMult.toFixed(2) + '×' : '—' }}</div>
@@ -5633,10 +5642,11 @@ watch(
                       </div>
                       <p class="note ps-guide">行动指引：每个扣款日（{{ dcaPlanDay }} 号，遇非交易日为下一净值日）打开本页看「本期预估金额」按档位扣款；浮盈触及 {{ pct0(dcaPlanTp) }} 的当日（15:00 前）全部赎回，下个扣款日重新开始一轮。历史回测为统计参考，不构成操作建议。</p>
 
-                      <!-- 净值与回撤锚点（四十二轮）：倍数/回撤档位所依据的净值口径 -->
+                      <!-- 净值与回撤锚点（四十二轮；六十五轮紧凑化 ps-compact）：
+                           倍数/回撤档位所依据的净值口径 -->
                       <div class="ps-anchors" data-nav-info v-if="dcaPlan.body.nav_info">
                         <div class="ps-subhead">净值与回撤锚点</div>
-                        <div class="dc-grid ps-cells ps-cells-4">
+                        <div class="dc-grid ps-cells ps-cells-4 ps-compact">
                           <div class="dc-item ps-cell" title="基金最新披露的单位净值（与基金 APP 展示一致）及披露日期">
                             <div class="dc-label">最新单位净值<span class="ps-date">{{ dcaPlan.body.nav_info.date }}</span></div>
                             <div class="dc-value mono">{{ dcaPlan.body.nav_info.unit_nav != null ? dcaPlan.body.nav_info.unit_nav.toFixed(4) : '—' }}</div>
@@ -5768,35 +5778,37 @@ watch(
                       <h3 class="ps-card-title">历史模拟参考<span class="ps-card-meta">该基金全史窗口跑同策略（{{ dcaModeLabelOf(dcaPlanMethod) }} · 止盈 {{ pct0(dcaPlanTp) }} · {{ dcaPlan.body.reference.months }} 个月）</span></h3>
                     </header>
                     <div class="ps-card-body">
-                      <div class="dc-grid ps-cells ps-cells-6">
-                        <div class="dc-item ps-cell">
+                      <!-- 六十五轮：统计参考整体降级（ps-cell-dim）并紧凑化（ps-compact，
+                           说明并入数值同行）——这一区是背景参考，不与计划实况抢视线 -->
+                      <div class="dc-grid ps-cells ps-cells-6 ps-compact">
+                        <div class="dc-item ps-cell ps-cell-dim">
                           <div class="dc-label">止盈轮次</div>
                           <div class="dc-value">{{ dcaPlan.body.reference.rounds ?? '—' }}</div>
                           <div class="ps-hint">全史窗口</div>
                         </div>
-                        <div class="dc-item ps-cell">
+                        <div class="dc-item ps-cell ps-cell-dim">
                           <div class="dc-label">平均止盈间隔</div>
                           <div class="dc-value">{{ dcaPlan.body.reference.gap_avg_days != null ? '≈' + (dcaPlan.body.reference.gap_avg_days / 30.44).toFixed(1) + ' 月/轮' : '—' }}</div>
                           <div class="ps-hint">同费率口径</div>
                         </div>
-                        <div class="dc-item ps-cell" title="历史回测口径的「止盈轮均月投入」：全史已完成止盈轮次中每轮「轮内总投入 ÷ 轮内月数」的月均投入金额（回测基础 1,000 元/月）">
+                        <div class="dc-item ps-cell ps-cell-dim" title="历史回测口径的「止盈轮均月投入」：全史已完成止盈轮次中每轮「轮内总投入 ÷ 轮内月数」的月均投入金额（回测基础 1,000 元/月）">
                           <div class="dc-label">止盈轮均月投入</div>
                           <div class="dc-value">{{ dcaPlan.body.reference.avg_round_monthly != null ? fmt(dcaPlan.body.reference.avg_round_monthly) + ' 元' : '—' }}</div>
                           <div class="ps-hint">历史 · ÷1,000 元<template v-if="dcaPlan.body.reference.avg_round_monthly != null"> · {{ (dcaPlan.body.reference.avg_round_monthly / 1000).toFixed(2) }}×</template></div>
                         </div>
-                        <div class="dc-item ps-cell">
+                        <div class="dc-item ps-cell ps-cell-dim">
                           <div class="dc-label">总收益率</div>
                           <div class="dc-value"><span v-if="dcaPlan.body.reference.profit_rate != null"
                             :class="dcaPlan.body.reference.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(dcaPlan.body.reference.profit_rate) }}</span><span v-else>—</span></div>
                           <div class="ps-hint">全史止盈重来</div>
                         </div>
-                        <div class="dc-item ps-cell">
+                        <div class="dc-item ps-cell ps-cell-dim">
                           <div class="dc-label">年化 XIRR</div>
                           <div class="dc-value"><span v-if="dcaPlan.body.reference.xirr != null"
                             :class="dcaPlan.body.reference.xirr >= 0 ? 'chg-up' : 'chg-down'">{{ pct1(dcaPlan.body.reference.xirr) }}</span><span v-else>—</span></div>
                           <div class="ps-hint">全史资金加权</div>
                         </div>
-                        <div class="dc-item ps-cell">
+                        <div class="dc-item ps-cell ps-cell-dim">
                           <div class="dc-label">已落袋收益</div>
                           <div class="dc-value">{{ dcaPlan.body.reference.realized != null ? fmt(Math.round(dcaPlan.body.reference.realized)) + ' 元' : '—' }}</div>
                           <div class="ps-hint">不含当前持仓</div>
@@ -8310,9 +8322,10 @@ body {
 .ps-zone-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-2); }
 .ps-zone-desc { font-size: 12px; color: #6f6f6f; }
 
-/* 卡片统一「标题栏 + 内容」两段式；表格卡内容贴边，表注放卡脚 */
+/* 卡片统一「标题栏 + 内容」两段式；表格卡内容贴边，表注放卡脚
+   （六十五轮：标题栏 48→44px——页内 12 张卡头，瘦一点整页更轻） */
 .dca-plan-page .ps-card { padding: 0; }
-.ps-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-height: 48px; padding: 10px 16px; border-bottom: 1px solid var(--card-border-color); }
+.ps-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-height: 44px; padding: 8px 16px; border-bottom: 1px solid var(--card-border-color); }
 .ps-card-title { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--fg); }
 .ps-card-meta { margin-left: 10px; font-size: 12px; font-weight: 400; color: #6f6f6f; }
 .ps-card-body { padding: 16px; }
@@ -8341,13 +8354,30 @@ body {
 .ps-hint { margin-top: 4px; font-size: 12px; line-height: 1.45; color: #6f6f6f; }
 .ps-hint .mono { color: var(--fg-2); }
 .ps-hint--inline { margin-top: 0; }
-.dca-plan-page .ps-cell-key .dc-value { color: var(--accent); }
-/* 成句的说明按正文排（≥13px，行动指引 14px）；12px 只用于标签与单行提示 */
-.dca-plan-page .note.ps-guide { margin: 14px 0 0; padding: 10px 14px; font-size: 14px; line-height: 1.7; color: var(--fg-2); background: #f4f4f4; }
-.ps-anchors { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--card-border-color); }
-.dca-plan-page .ps-anchors .dc-value { font-size: 16px; }
+/* 六十五轮：信息分层三级制——
+   ① 核心（ps-cells 默认）：18px 数值，每天先看的数字；
+   ② 行动键值（ps-cell-key）：22px 加重 + 主题色，本期唯一要照做的数；
+   ③ 参考（ps-cell-dim）：14px + 灰调，轮次/起止日/历史统计等背景信息，
+      说明文字并入数值同行（ps-compact），不再与核心数字抢视线 */
+.dca-plan-page .ps-cell-key .dc-value { color: var(--accent); font-size: 22px; font-weight: 600; }
+.dca-plan-page .ps-cell-dim .dc-label { color: #6f6f6f; }
+.dca-plan-page .ps-cell-dim .dc-value { margin-top: 2px; font-size: 14px; line-height: 1.5; color: var(--fg-2); }
+.dca-plan-page .ps-cell-dim .ps-hint { margin-top: 1px; }
+.ps-compact { gap: 10px 20px; }
+.ps-compact .dc-value { display: inline; }
+.ps-compact .ps-hint { display: inline; margin-top: 0; margin-left: 8px; }
+.ps-compact .ps-hint::before { content: '· '; color: #a8a8a8; }
+.ps-compact .ps-hint--inline { margin-left: 4px; }
+/* 成句的说明按正文排（≥13px，行动指引 14px）；12px 只用于标签与单行提示。
+   六十五轮：行动指引去灰框——纯文字一行小注，不再是一整块底色 */
+.dca-plan-page .note.ps-guide { margin: 14px 0 0; padding: 0; font-size: 14px; line-height: 1.7; color: #6f6f6f; background: transparent; }
+.ps-anchors { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--card-border-color); }
+.dca-plan-page .ps-anchors .dc-label { color: #6f6f6f; }
+.dca-plan-page .ps-anchors .dc-value { font-size: 14px; }
+.dca-plan-page .ps-anchors .ps-compact .ps-hint { font-size: 12px; }
 
-/* 当前这一轮：左侧浮盈主数 + 距止盈线进度刻度，右侧 4×2 指标格 */
+/* 当前这一轮：左侧浮盈主数 + 距止盈线进度刻度，右侧 4+4 两层指标格
+   （上排核心 18px / 下排参考 ps-cell-dim 14px 灰调） */
 .ps-round-body { display: flex; align-items: stretch; gap: 24px; }
 .ps-hero { flex: 0 0 240px; padding-right: 24px; border-right: 1px solid var(--card-border-color); }
 .dca-plan-page .ps-hero .dc-value { margin-top: 6px; font-size: 40px; line-height: 1.1; }
@@ -8382,8 +8412,9 @@ body {
 .ps-tp-window .ps-subhead { margin-bottom: 6px; }
 .ps-tp-window .ps-subhead .ps-hint { margin-top: 0; font-weight: 400; }
 .dca-plan-page .num-col { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.dca-plan-page .ps-tp-table .p-datatable-thead > tr > th { padding: 8px 10px; font-size: 12px; }
-.dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+/* 六十五轮：18 行×2 大表压行距（6→3px），整块对比区矮 ~130px */
+.dca-plan-page .ps-tp-table .p-datatable-thead > tr > th { padding: 5px 8px; font-size: 12px; }
+.dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td { padding: 3px 8px; font-size: 12px; white-space: nowrap; }
 .dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td:first-child { min-width: 150px; white-space: normal; }
 .dca-plan-page .ps-tp-table .p-datatable-tbody > tr { cursor: pointer; }
 .dca-plan-page .ps-col-em { font-weight: 600; color: var(--fg); }
@@ -8394,7 +8425,7 @@ body {
 .ps-chart-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--card-border-color); }
 .dca-plan-page .ps-chart-tools .src-seg-btn { min-width: 64px; height: 32px; }
 .ps-chart-tools .ps-hint { margin-top: 0; }
-.dca-plan-page .ps-tp-chart { width: 100%; height: 360px; margin-top: 10px; }
+.dca-plan-page .ps-tp-chart { width: 100%; height: 320px; margin-top: 10px; }
 .dca-plan-page .note.ps-chart-note { margin: 6px 0 0; font-size: 13px; line-height: 1.65; }
 
 /* 窄容器折行（按页根内容宽）：对比表先叠放（每表约需 500px 才放得下 7 列）；
