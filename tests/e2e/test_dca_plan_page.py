@@ -474,9 +474,11 @@ class TestDcaPlanPage:
 
     def test_round_avg_hidden_when_no_tp(self, servers, page, mock_plan):
         """无止盈轮次（四十六轮改）：该项按 1.0× 退化显示（hint=÷ 基础 …
-        月均=基础），首次止盈后才出实际倍数。"""
+        月均=基础），首次止盈后才出实际倍数。（六十七轮改：轮况摘要在
+        「数据详情」抽屉内，先展开再断言可见。）"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-details] summary").click()
         item = page.locator(".dc-grid", has_text="本轮开始日") \
             .locator(".dc-item", has_text="止盈轮均月投入")
         expect(item).to_be_visible()
@@ -913,11 +915,12 @@ class TestDcaPlanPage:
 
     def test_nav_info_card_renders_latest_adj_peak_and_dates(self, servers,
                                                              page, mock_plan):
-        """E2E-520（四十二轮）：头部 4 格「净值与回测/回撤锚点」卡展示最新单位
-        与累计净值+日期、回测复权净值+复权因子、历史峰值+峰值出现日期+当前回撤、
-        以及回测起点基准+起点日期。"""
+        """E2E-520（四十二轮；六十七轮改：锚点行移入「数据详情」抽屉，先展开
+        再断言）：展示最新单位与累计净值+日期、回测复权净值+复权因子、
+        历史峰值+峰值出现日期+当前回撤、以及回测起点基准+起点日期。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-details] summary").click()
         card = page.locator("[data-nav-info]")
         expect(card).to_be_visible()
         c_unit = card.locator(".dc-item", has_text="最新单位净值")
@@ -1605,7 +1608,8 @@ class TestDcaTpCompareCard:
         expect(down).to_be_visible(timeout=5_000)
         expect(down).to_contain_text("止盈策略对比暂不可用")
         expect(down).to_contain_text("pg unreachable")
-        # 其余计划区块不受影响
+        # 其余计划区块不受影响（六十七轮改：锚点在详情抽屉内，展开后可见）
+        page.locator("[data-plan-details] summary").click()
         expect(page.locator("[data-nav-info]")).to_be_visible()
         assert console_errors == []
 
