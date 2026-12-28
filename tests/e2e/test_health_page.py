@@ -29,8 +29,8 @@ def test_health_dashboard_renders(servers, page):
            .locator(".state")).to_have_text("未连接")
     expect(page.locator(".card", has_text="代理池")
            .locator(".state")).to_have_text("未连接")
-    # 爬虫数据卡：PG 不可达 → 未连接（crawl/stats 接口同样优雅降级）
-    expect(page.locator(".card", has_text="爬虫数据")
+    # 日线数据主卡：PG 不可达 → 未连接（crawl/stats 接口同样优雅降级）
+    expect(page.locator(".card", has_text="日线数据")
            .locator(".state")).to_have_text("未连接")
 
     # favicon / PWA 图标资产：链接存在且资源可达
@@ -42,10 +42,10 @@ def test_health_dashboard_renders(servers, page):
         assert r.status == 200, f"图标资产 {href} 返回 {r.status}"
     assert page.get_attribute('link[rel="manifest"]', "href") == "/manifest.webmanifest"
 
-    # 回归：徽章文字不得与大字状态重复（fbadge 文本节点曾双渲染）
+    # 回归：状态词全页唯一载体（徽章文字只留在主卡），不得与大字状态重复
     expect(page.locator(".card", has_text="PostgreSQL").first).to_contain_text("未连接")
     expect(page.locator(".card", has_text="代理池").first).to_contain_text("未连接")
-    for name, word in (("PostgreSQL", "未连接"), ("代理池", "未连接"), ("爬虫数据", "数据不可用")):
+    for name, word in (("PostgreSQL", "未连接"), ("代理池", "未连接"), ("日线数据", "数据不可用")):
         txt = page.locator(".card", has_text=name).first.inner_text()
         assert txt.count(word) == 1, f"{name} 卡状态文字重复：{txt!r}"
 
@@ -203,8 +203,8 @@ def test_carbon_theme_shell(servers, page):
     assert btn.evaluate("el => getComputedStyle(el).color") == "rgb(255, 255, 255)", \
         "carbon 主按钮文字应为白色"
 
-    # 状态徽章：dot + 12px 文字（后端 API 运行中）
-    expect(page.locator(".fbadge", has_text="运行中").first).to_be_visible()
+    # 状态徽章（2026-12-28 重设计后仅主卡保留徽章；本地无 PG → 主卡降级态徽章可见）
+    expect(page.locator(".fbadge", has_text="数据不可用").first).to_be_visible()
 
     # 数据页：真数据表（browse）表头 48px 灰字；本地无 PG → 降级空表仍渲染表头
     page.get_by_role("button", name="数据").click()

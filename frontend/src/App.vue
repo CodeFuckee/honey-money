@@ -344,6 +344,9 @@ function refresh(fromRetry = false) {
     probe('/api/infra', pendingInfra, v => { infra.value = v }),   // null → PG/代理池按未连接显示
     probe('/api/crawl/stats', pendingCrawl, v => { crawl.value = v }), // null → 爬虫卡按数据不可用显示
   ]).then(ok => {
+    lastCheckedText.value = new Date().toLocaleTimeString('zh-CN', {
+      hour: '2-digit', minute: '2-digit',
+    })
     if (ok.every(Boolean) || dashRetryIdx.value >= DASH_RETRY_DELAYS.length)
       return
     const delay = DASH_RETRY_DELAYS[dashRetryIdx.value]
@@ -385,19 +388,25 @@ function apiErrMsg(e) {
 const backendDown = computed(() => backend.value.status === 'down')
 const checking = computed(() => backend.value.status === 'checking'
   || pendingBackend.value || pendingInfra.value || pendingCrawl.value)
+// 副标题「检查于 HH:MM」：三路探测结算后刷新（页面自证新鲜度，替代开发向副标题）
+const lastCheckedText = ref('')
 const coverPct = computed(() => {
   const c = crawl.value
   if (!c || !c.stocks_listed) return 0
   return Math.min(100, Math.round((c.stocks_covered / c.stocks_listed) * 100))
 })
-const lastRunText = computed(() => {
+const lastRunCell = computed(() => {
   const r = crawl.value?.last_run
-  if (!r) return '尚未运行'
+  if (!r) return { t: '尚未运行', hint: '' }
   const t = r.started_at ? new Date(r.started_at).toLocaleString('zh-CN', {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   }) : '?'
-  const src = { sina: '新浪', eastmoney: '东财' }[r.source] || r.source || ''
-  return `${t} · ${src} · ${r.mode === 'full' ? '全量' : '增量'} · 成 ${fmt(r.ok_stocks)} / 败 ${fmt(r.failed_stocks)}`
+  // source='backtest' = 定投回测日更复用 crawl_run 记的运行史（settings_api 日更日历同款过滤）
+  const src = { sina: '新浪', eastmoney: '东财', backtest: '回测日更' }[r.source] || r.source || ''
+  return {
+    t,
+    hint: `${src} · ${r.mode === 'full' ? '全量' : '增量'} · 成 ${fmt(r.ok_stocks)} / 败 ${fmt(r.failed_stocks)}`,
+  }
 })
 const sources = computed(() => {
   const bs = crawl.value?.by_source
@@ -405,6 +414,10 @@ const sources = computed(() => {
   const names = { sina: '新浪', eastmoney: '东财' }
   return Object.entries(bs).map(([k, v]) => ({ name: names[k] || k, count: fmt(v) }))
 })
+// 来源格：单来源只报名字（数字与主数重复），多来源才逐个带量
+const sourcesText = computed(() => sources.value
+  .map(s => (sources.value.length > 1 ? `${s.name} ${s.count}` : s.name)).join(' · '))
+const sourcesHint = computed(() => sources.value.length > 1 ? '按来源分行计' : '全量 K 线均来自该来源')
 const srcPage = computed(() => SRC_ITEMS.find(s => s.id === activeNav.value) || null)
 // ===== 数据浏览：真实爬取数据（/api/stocks 分页 + 搜索）=====
 const browse = ref({ status: 'loading', total: 0, stocks: [] })
@@ -4287,18 +4300,20 @@ watch(
         <!-- 内容区 -->
         <main class="content">
 
-          <!-- ===== 仪表盘 ===== -->
+          <!-- ===== 仪表盘（2026-12-28 重设计：唯一视觉焦点 = 日线数据主卡——
+               大数 + 覆盖/来源/最近运行三格；基础设施降为三张 slim 状态卡，
+               状态词只在一处出现。E2E 钩子全保留：.card×4 / .state / .fbadge /
+               .skeleton-card / 三路渐进上屏） ===== -->
           <template v-if="activeNav === 'dash'">
             <div class="toolbar">
               <div>
-                <h2 class="h1">服务状态</h2>
-                <p class="sub">{{ checking ? '正在检查各服务…' : '工程化骨架 · 仪表盘 · v0.1.0' }}</p>
+                <h2 class="h1">仪表盘</h2>
+                <p class="sub">{{ checking ? '正在检查各服务…' : `数据资产与服务状态 · 检查于 ${lastCheckedText}` }}</p>
               </div>
               <div class="toolbar-right">
                 <button class="btn btn-primary" :disabled="checking" @click="refresh">
                   {{ checking ? '检查中…' : '重新检测' }}
                 </button>
-
               </div>
             </div>
 
@@ -4316,47 +4331,14 @@ watch(
               <span><b class="eb-title">后端 API 不可用：</b>可能正在部署/重启，页面会自动重试恢复 · 持续不可用请检查 backend 容器 / uvicorn 进程 / docker compose ps</span>
             </div>
 
-            <!-- 三张状态卡：各自独立结算，谁先回来谁先上屏 -->
-            <div class="cards">
-              <div v-if="pendingBackend" class="card skeleton-card">
-                <div class="sk sk-title"></div><div class="sk sk-main"></div><div class="sk sk-line"></div>
-              </div>
-              <div v-else class="card">
-                <div class="name">后端 API</div>
-                <span class="fbadge"><span class="dot" :class="backendDown ? 'down' : 'up'"></span><span class="fb-txt">{{ backendDown ? '不可用' : '运行中' }}</span></span>
-                <div class="state">{{ backendDown ? '不可用' : '运行中' }}</div>
-                <div class="detail">v{{ backend.version || '0.1.0' }} · FastAPI + uvicorn</div>
-              </div>
-              <div v-if="!backendDown && pendingInfra" class="card skeleton-card">
-                <div class="sk sk-title"></div><div class="sk sk-main"></div><div class="sk sk-line"></div>
-              </div>
-              <div v-else class="card" :class="{ idle: backendDown }">
-                <div class="name">PostgreSQL</div>
-                <span class="fbadge"><span class="dot" :class="backendDown ? 'down' : (infra?.postgres?.status === 'up' ? 'up' : 'down')"></span><span class="fb-txt">{{ backendDown ? '数据不可用' : (infra?.postgres?.status === 'up' ? '已连接' : '未连接') }}</span></span>
-                <div class="state">{{ backendDown ? '—' : (infra?.postgres?.status === 'up' ? '已连接' : '未连接') }}</div>
-                <div class="detail">{{ backendDown ? '等待后端恢复后展示' : (infra?.postgres?.detail || '探测失败') }}</div>
-              </div>
-              <div v-if="!backendDown && pendingInfra" class="card skeleton-card">
-                <div class="sk sk-title"></div><div class="sk sk-main"></div><div class="sk sk-line"></div>
-              </div>
-              <div v-else class="card" :class="{ idle: backendDown }">
-                <div class="name">代理池</div>
-                <span class="fbadge"><span class="dot" :class="backendDown ? 'down' : (infra?.proxy_pool?.status === 'up' ? 'up' : 'down')"></span><span class="fb-txt">{{ backendDown ? '数据不可用' : (infra?.proxy_pool?.status === 'up' ? '已连接' : '未连接') }}</span></span>
-                <div class="state">{{ backendDown ? '—' : (infra?.proxy_pool?.status === 'up'
-                  ? (infra.proxy_pool.count != null ? `已连接 · 在池 ${infra.proxy_pool.count}` : '已连接')
-                  : '未连接') }}</div>
-                <div class="detail">{{ backendDown ? '等待后端恢复后展示' : (infra?.proxy_pool?.detail || '探测失败') }}</div>
-              </div>
-            </div>
-
-            <!-- 爬虫数据卡 -->
-            <div v-if="pendingCrawl" class="card crawl skeleton-card">
+            <!-- ① 日线数据（唯一主卡/焦点）：大数 + 覆盖/来源/最近运行三格 -->
+            <div v-if="pendingCrawl" class="card crawl dash-hero skeleton-card">
               <div class="sk sk-title"></div><div class="sk sk-main"></div>
               <div class="sk sk-bar"></div><div class="sk sk-line"></div><div class="sk sk-line short"></div>
             </div>
-            <div v-else-if="crawl && crawl.status !== 'down'" class="card crawl">
-              <div class="name">爬虫数据</div>
-              <span class="fbadge" :class="crawl.initialized ? 'brand' : 'warn'"><span class="dot" :class="crawl.initialized ? 'up' : 'warn'"></span><span class="fb-txt">{{ crawl.initialized ? fmt(crawl.daily_bars) + ' 根K线' : '爬虫未运行' }}</span></span>
+            <div v-else-if="crawl && crawl.status !== 'down'" class="card crawl dash-hero">
+              <div class="name">日线数据</div>
+              <span class="fbadge" :class="crawl.initialized ? 'brand' : 'warn'"><span class="dot" :class="crawl.initialized ? 'up' : 'warn'"></span><span class="fb-txt">{{ crawl.initialized ? '积累中' : '爬虫未运行' }}</span></span>
 
               <!-- 空态：微场景插画（显示器 + 爬虫机器人） -->
               <div v-if="!crawl.initialized" class="empty">
@@ -4392,33 +4374,75 @@ watch(
                 </svg>
                 <div class="empty-text">
                   <div class="state">爬虫尚未运行，日线数据为空</div>
-                  <div class="detail">运行爬虫后开始积累日线数据（判定：crawl.initialized = false）</div>
+                  <div class="detail">运行爬虫后开始积累全市场日线数据</div>
                   <code class="cli"><span class="cli-ps">$ </span>python -m app.crawler --source eastmoney --mode 增量</code>
                 </div>
               </div>
 
-              <!-- 正常态：K线统计 -->
+              <!-- 正常态：大数 + 三格（细线分隔，焦点只在数字上） -->
               <template v-else>
-                <div class="state">{{ fmt(crawl.daily_bars) }} 根K线</div>
-                <div class="bar"><div class="bar-fill" :style="{ width: coverPct + '%' }"></div></div>
-                <div class="detail">已爬 {{ fmt(crawl.stocks_covered) }} / {{ fmt(crawl.stocks_listed) }} 只 ·
-                  待爬 {{ fmt(crawl.stocks_pending) }} 只（{{ coverPct }}%）</div>
-                <div v-if="sources.length" class="detail src-line">K线来源：{{ sources.map(s => `${s.name} ${s.count}`).join(' · ') }}</div>
-                <div class="chips">
-                  <span v-for="s in sources" :key="s.name" class="chip"
-                    :class="s.name === '东财' ? 'ef' : 'sina'">{{ s.name }} {{ s.count }}</span>
+                <div class="dh-hero">
+                  <span class="dh-num">{{ fmt(crawl.daily_bars) }}</span>
+                  <span class="dh-unit">根K线</span>
                 </div>
-                <div class="detail">最近运行：{{ lastRunText }}</div>
+                <div class="dh-cells">
+                  <div class="dh-cell">
+                    <div class="dh-label">覆盖股票</div>
+                    <div class="dh-value">{{ fmt(crawl.stocks_covered) }}<span class="dh-dim"> / {{ fmt(crawl.stocks_listed) }} 只</span></div>
+                    <div class="dh-track" aria-hidden="true"><i :style="{ width: coverPct + '%' }"></i></div>
+                    <div class="dh-hint">待爬 {{ fmt(crawl.stocks_pending) }} 只 · 覆盖 {{ coverPct }}%</div>
+                  </div>
+                  <div class="dh-cell">
+                    <div class="dh-label">K线来源</div>
+                    <div class="dh-value">{{ sourcesText }}</div>
+                    <div v-if="sources.length > 1" class="dh-chips">
+                      <span v-for="s in sources" :key="s.name" class="chip"
+                        :class="s.name === '东财' ? 'ef' : 'sina'">{{ s.name }} {{ s.count }}</span>
+                    </div>
+                    <div class="dh-hint">{{ sourcesHint }}</div>
+                  </div>
+                  <div class="dh-cell">
+                    <div class="dh-label">最近运行</div>
+                    <div class="dh-value">{{ lastRunCell.t }}</div>
+                    <div class="dh-hint">{{ lastRunCell.hint }}</div>
+                  </div>
+                </div>
               </template>
             </div>
-            <div v-else class="card crawl down">
-              <div class="name">爬虫数据</div>
+            <div v-else class="card crawl dash-hero down">
+              <div class="name">日线数据</div>
               <span class="fbadge"><span class="dot down"></span><span class="fb-txt">数据不可用</span></span>
               <div class="state muted">未连接</div>
               <div class="detail">/api/crawl/stats 请求失败 · 恢复后端后点击「重新检测」重试</div>
             </div>
 
-            <p class="note">数据流：进入页面并发拉取 /healthz · /api/infra · /api/crawl/stats，各自返回即上屏互不等待</p>
+            <!-- ② 基础设施：三张 slim 状态卡（名字+dot · 状态词 · 详情；状态词全页唯一载体） -->
+            <div class="cards infra">
+              <div v-if="pendingBackend" class="card svc skeleton-card">
+                <div class="sk sk-title"></div><div class="sk sk-main"></div><div class="sk sk-line"></div>
+              </div>
+              <div v-else class="card svc" :class="{ idle: backendDown }">
+                <div class="svc-head"><span class="svc-name">后端 API</span><span class="dot" :class="backendDown ? 'down' : 'up'"></span></div>
+                <div class="state">{{ backendDown ? '不可用' : '运行中' }}</div>
+                <div class="detail">{{ backendDown ? '等待后端恢复后自动重试' : `v${backend.version || '0.1.0'} · FastAPI + uvicorn` }}</div>
+              </div>
+              <div v-if="!backendDown && pendingInfra" class="card svc skeleton-card">
+                <div class="sk sk-title"></div><div class="sk sk-main"></div><div class="sk sk-line"></div>
+              </div>
+              <div v-else class="card svc" :class="{ idle: backendDown }">
+                <div class="svc-head"><span class="svc-name">PostgreSQL</span><span class="dot" :class="backendDown ? 'idle' : (infra?.postgres?.status === 'up' ? 'up' : 'down')"></span></div>
+                <div class="state">{{ backendDown ? '—' : (infra?.postgres?.status === 'up' ? '已连接' : '未连接') }}</div>
+                <div class="detail">{{ backendDown ? '等待后端恢复后展示' : (infra?.postgres?.detail || '探测失败') }}</div>
+              </div>
+              <div v-if="!backendDown && pendingInfra" class="card svc skeleton-card">
+                <div class="sk sk-title"></div><div class="sk sk-main"></div><div class="sk sk-line"></div>
+              </div>
+              <div v-else class="card svc" :class="{ idle: backendDown }">
+                <div class="svc-head"><span class="svc-name">代理池</span><span class="dot" :class="backendDown ? 'idle' : (infra?.proxy_pool?.status === 'up' ? 'up' : 'down')"></span></div>
+                <div class="state">{{ backendDown ? '—' : (infra?.proxy_pool?.status === 'up' ? '已连接' : '未连接') }}</div>
+                <div class="detail">{{ backendDown ? '等待后端恢复后展示' : (infra?.proxy_pool?.detail || '探测失败') }}</div>
+              </div>
+            </div>
           </template>
 
           <!-- ===== 数据浏览（占位；数据源子页为按来源筛选变体） ===== -->
@@ -8624,5 +8648,57 @@ body {
   .dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td:first-child { min-width: 124px; }
   .ps-card-body { padding: 14px 12px; }
   .ps-ref-card .ps-card-body { padding: 14px 12px; }
+}
+
+/* ===== 仪表盘重设计（2026-12-28，页面层级重建） =====
+   唯一视觉焦点 = 「日线数据」主卡：44px 大数 + 覆盖/来源/最近运行三格（细线
+   分隔）；基础设施降为三张 slim 状态卡（名字+dot · 状态词 · 详情），状态词
+   全页只在 .state 一处出现（徽章文字只留在主卡）；进度条收进覆盖格 4px 细条。
+   旧 .cards > .card 固定高/隐藏 .state/absolute .detail 规则在此按新结构覆写 */
+.cards.infra { margin-top: 24px; gap: 24px; }
+.cards.infra > .card { height: auto; padding: 14px 20px 16px; }
+.cards.infra > .card.skeleton-card { height: 104px; }
+.cards.infra > .card > .state { display: block; font-size: 20px; font-weight: 600; margin: 8px 0 6px; }
+.cards.infra > .card > .detail { position: static; margin: 0; font-size: 12px; line-height: 1.5; }
+.svc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.svc-name { font-size: 14px; font-weight: 600; color: var(--fg); }
+.svc-head .dot { position: static; width: 10px; height: 10px; flex: none; }
+
+/* —— 主卡：日线数据 —— */
+.card.crawl.dash-hero { margin-top: 0; padding: 20px 24px 22px; }
+.card.crawl.dash-hero > .name { font-size: 14px; }
+.card.crawl.dash-hero > .fbadge { top: 20px; right: 24px; }
+.card.crawl.dash-hero.down { height: auto; background: var(--card-bg); box-shadow: var(--card-shadow); }
+.card.crawl.dash-hero.down .fbadge { top: 20px; left: auto; right: 24px; transform: none; }
+.card.crawl.dash-hero.down > .state { display: block; font-size: 20px; font-weight: 600; margin: 18px 0 8px; }
+.dh-hero { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 2px; }
+.dh-num { font-size: 44px; line-height: 1.1; font-weight: 600; letter-spacing: -.5px;
+  font-variant-numeric: tabular-nums; color: var(--fg); }
+.dh-unit { font-size: 14px; color: var(--fg-2); }
+.dh-cells { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--card-border-color); }
+.dh-cell { min-width: 0; padding: 0 24px; }
+.dh-cell:first-child { padding-left: 0; }
+.dh-cell:last-child { padding-right: 0; }
+.dh-cell + .dh-cell { border-left: 1px solid var(--card-border-color); }
+.dh-label { font-size: 12px; color: var(--fg-2); }
+.dh-value { margin-top: 6px; font-size: 20px; font-weight: 600; line-height: 1.3;
+  font-variant-numeric: tabular-nums; color: var(--fg); white-space: nowrap; }
+.dh-dim { font-size: 13px; font-weight: 400; color: var(--fg-2); }
+.dh-track { height: 4px; border-radius: 2px; background: #e0e0e0;
+  margin: 10px 0 8px; overflow: hidden; }
+.dh-track i { display: block; height: 100%; border-radius: 2px; background: var(--accent);
+  transition: width .4s ease; }
+.dh-hint { font-size: 12px; color: var(--fg-3); line-height: 1.5; }
+.dh-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+@media (max-width: 860px) {
+  .dh-cells { grid-template-columns: 1fr; }
+  .dh-cell { padding: 12px 0; }
+  .dh-cell:first-child { padding-top: 0; }
+  .dh-cell:last-child { padding-bottom: 0; }
+  .dh-cell + .dh-cell { border-left: 0; border-top: 1px solid var(--card-border-color); }
+  .dh-num { font-size: 36px; }
+  .cards.infra { grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
 }
 </style>

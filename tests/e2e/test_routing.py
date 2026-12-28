@@ -64,7 +64,7 @@ class TestRouting:
         """P2 未知路径回仪表盘（不白屏）。"""
         _, frontend_port = servers
         page.goto(f"http://127.0.0.1:{frontend_port}/no-such-page")
-        expect(page.get_by_role("heading", name="服务状态")).to_be_visible()
+        expect(page.get_by_role("heading", name="仪表盘")).to_be_visible()
 
     def test_stock_deep_link(self, servers, page):
         """P1 个股详情深链接：/stock?code=600519 刷新恢复详情页并加载数据。"""
