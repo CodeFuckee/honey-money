@@ -5489,7 +5489,9 @@ watch(
                下方一行灰调紧凑参考；⑤表格减重：表头透明底 12px 灰字、行距
                收紧、操作列改幽灵按钮。DOM 顺序与 E2E 钩子（data-plan-* /
                .ps-hero / .ps-round-body / .dc-grid / .dc-item / data-nav-info）
-               与数字口径全不动 ===== -->
+               与数字口径全不动
+               六十九轮（2026-12-28）：应用户要求移除主卡「行动指引」整段——
+               扣款日与止盈口径已由行动格各自的 hint 覆盖，不再重复成段 ===== -->
           <template v-else-if="activeNav === 'dcaPlan'">
             <div class="dca-plan-page">
               <!-- ① 页头：标题 + 计划摘要（只读）+ 页级操作 -->
@@ -5565,7 +5567,8 @@ watch(
                     </div>
 
                     <!-- 本期行动（六十八轮）：去蓝盒与左缘条，改为细线上下分区——
-                         小节标签 + 主键值行 + 灰调紧凑参考行；说明降为面板下小注 -->
+                         小节标签 + 主键值行 + 灰调紧凑参考行（六十九轮：行动指引
+                         一段整段移除——扣款日/止盈口径已由各格 hint 覆盖） -->
                     <div class="ps-action" data-plan-action>
                       <div class="ps-action-panel">
                         <div class="ps-action-label">本期行动</div>
@@ -5613,7 +5616,6 @@ watch(
                           </div>
                         </div>
                       </div>
-                      <p class="note ps-guide">行动指引：每个扣款日（{{ dcaPlanDay }} 号，遇非交易日为下一净值日）打开本页看「本期预估金额」按档位扣款；浮盈触及 {{ pct0(dcaPlanTp) }} 的当日（15:00 前）全部赎回，下个扣款日重新开始一轮。历史回测为统计参考，不构成操作建议。</p>
                     </div>
 
                     <!-- 数据详情抽屉（六十七轮）：轮内资金、轮况与净值锚点全部默认
@@ -8389,7 +8391,7 @@ body {
 .ps-compact .ps-hint { display: inline; margin-top: 0; margin-left: 8px; }
 .ps-compact .ps-hint::before { content: '· '; color: #a8a8a8; }
 .ps-compact .ps-hint--inline { margin-left: 4px; }
-/* 成句的说明按正文排（行动指引 13px）；12px 只用于标签与单行提示 */
+/* 成句的说明按正文排（13px，历史模拟参考的小注用）；12px 只用于标签与单行提示 */
 .dca-plan-page .note.ps-guide { margin: 14px 0 0; padding: 0; font-size: 13px; line-height: 1.7; color: #6f6f6f; background: transparent; }
 /* 净值与回撤锚点（抽屉内）：细线之上的单行技术口径，13px 等宽灰调 */
 .ps-anchors { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--card-border-color); }
