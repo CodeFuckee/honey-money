@@ -51,10 +51,10 @@
   清除；填 6（>5%）校验拦截不发请求；卡头费率文案随落库值切换。
 - E2E-536 P1 买入记录卡头生效申购费率（2026-12-23 六十轮）：自定义/零费率/
   类型近似三态文案，点费率打开设置弹窗，旧后端无字段不显示。
-- E2E-537 P0 版式三层分区与任务顺序（2026-12-24 六十一轮，六十二/六十三轮改）：页头
-  →「计划实况」（当前这一轮 → 本期行动 → 每期买入记录 → 止盈记录 → 规则
-  口径）→「历史参考」（历史模拟参考 → 止盈策略对比）的 DOM 与视觉顺序；计划
-  参数条已移除（页面无可编辑的计划参数控件，摘要只读）；页头三个页级按钮。
+- E2E-537 P0 分区与折叠区顺序（七十轮改）：页头 → 主卡（当前轮 → 行动）→
+  买卖记录折叠区 → 规则口径折叠区 → 历史参考折叠区（模拟参考 → 策略对比）；
+  三条折叠区默认收起（首屏只剩主卡），展开后区内顺序不变；计划参数条保持
+  移除，页头三个页级按钮。
 - E2E-538 P1 当前浮盈主数与距止盈线进度条（六十一轮）：进度 = 浮盈 ÷ 止盈线
   钳制 0~100%（+5% / 线 20% → 25%；浮亏 → 0%；无持仓不渲染进度条）。
 - E2E-539 P1 对比表行高亮与净值图联动（六十一轮）：「最优」行淡绿底；当前图
@@ -79,6 +79,11 @@
   字段 1500→3000；编辑期间零写请求；保存带 target=3000。
 - E2E-547 P0 弹窗内期望月投联动不自反馈（六十二轮，五十轮回归的弹窗版）：
   键入后反推一次即停、跨防抖周期不漂移；清空失焦回到 基础×倍数。
+- 七十轮（2026-12-28）版式改版批量影响：买入/止盈两表收进「买卖记录」折叠区
+  （data-plan-records）、参考六格与策略对比收进「历史参考与研究」折叠区
+  （data-plan-research）、规则口径同 ps-fold 语言（data-plan-rules 保留），
+  三区默认收起、首屏只剩主卡。受影响用例均在打开折叠区后断言：
+  505（记录+研究）/ 512~515（记录）/ 539 / 541 / 542 / 543（研究）。
 运行：python -m pytest tests/e2e/test_dca_plan_page.py
 """
 
@@ -382,6 +387,9 @@ class TestDcaPlanPage:
         当前回撤 -21.9%）、当前轮状态卡、每期买入空态、历史模拟参考。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        # 七十轮：记录与研究收进默认收起的折叠区，先展开再断言可见性
+        page.locator("[data-plan-records] summary").click()
+        page.locator("[data-plan-research] > summary").click()
         expect(page.locator(".dc-value.mono", has_text="2026-12-02")
               .first).to_be_visible()
         expect(page.locator(".dc-item", has_text="本期预估金额")
@@ -506,6 +514,7 @@ class TestDcaPlanPage:
         → POST restore-buy → 期次回到表内。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-records] summary").click()   # 七十轮：表收进折叠区
         rows = page.locator(".card", has_text="每期买入记录").locator("tbody tr")
         expect(rows).to_have_count(4)
         row = rows.first                       # 2026-12-02 第 1 轮
@@ -531,6 +540,7 @@ class TestDcaPlanPage:
         「已手动删除的期次」。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-records] summary").click()   # 七十轮：表收进折叠区
         card = page.locator(".card", has_text="每期买入记录")
         rows = card.locator("tbody tr")
         expect(rows).to_have_count(4)
@@ -599,6 +609,7 @@ class TestDcaPlanPage:
         page.route("**/api/funds/dca/plan/manual-buy", handler)
 
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-records] summary").click()   # 七十轮：表收进折叠区
         card = page.locator(".card", has_text="每期买入记录")
         card.get_by_role("button", name="+ 添加记录").click()
         dlg = page.get_by_role("dialog", name="手动添加定投记录")
@@ -628,6 +639,7 @@ class TestDcaPlanPage:
         提示，不发无效请求。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-records] summary").click()   # 七十轮：表收进折叠区
         card = page.locator(".card", has_text="每期买入记录")
         card.get_by_role("button", name="+ 添加记录").click()
         dlg = page.get_by_role("dialog", name="手动添加定投记录")
@@ -1425,7 +1437,8 @@ class TestDcaPlanPage:
         # 卡头其余文案不变
         expect(page.locator(".card", has_text="每期买入记录").locator("h3")
               ).to_contain_text("4 期 · 第 2026-12-02 起投")
-        # 点费率 → 打开设置弹窗
+        # 点费率 → 打开设置弹窗（七十轮：卡收进折叠区，先展开）
+        page.locator("[data-plan-records] > summary").click()
         fee.click()
         expect(page.get_by_role("dialog", name="定投计划设置")).to_be_visible()
         page.get_by_role("button", name="取消").click()
@@ -1559,6 +1572,7 @@ class TestDcaTpCompareCard:
         （移动 25/15 与 30/15 打平）、结论注记含双方标签、请求带 code。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-research] > summary").click()   # 七十轮：收进折叠区
         card = page.locator("[data-tp-compare]")
         expect(card).to_be_visible(timeout=5_000)
         expect(card).to_contain_text("止盈策略对比")
@@ -1600,6 +1614,7 @@ class TestDcaTpCompareCard:
 
         page.route("**/api/funds/dca/tp-compare*", down_handler)
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-research] > summary").click()   # 七十轮：收进折叠区
         console_errors = []
         page.on("console", lambda m: console_errors.append(m.text)
                 if m.type == "error" else None)
@@ -1644,6 +1659,7 @@ class TestDcaTpCompareCard:
 
         page.route("**/api/funds/000311/navs*", navs_handler)
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-research] > summary").click()   # 七十轮：收进折叠区
         chart = page.locator("[data-tp-chart]")
         expect(chart.locator("canvas").first).to_be_visible(timeout=5_000)
         names = page.evaluate(
@@ -1712,6 +1728,7 @@ class TestDcaTpCompareCard:
 
         page.route("**/api/funds/000311/navs*", navs_handler)
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-research] > summary").click()   # 七十轮：收进折叠区
         chart = page.locator("[data-tp-chart]")
         expect(chart.locator("canvas").first).to_be_visible(timeout=5_000)
 
@@ -1765,29 +1782,43 @@ def _top(page, selector):
 class TestDcaPlanLayout:
     def test_three_layer_zones_in_task_order(self, servers, page, mock_plan_full,
                                              mock_tp_compare):
-        """E2E-537（六十一轮，六十二/六十三轮改）：页头 → 计划实况（当前轮·行动·
-        买入·止盈·口径）→ 历史参考（模拟参考·策略对比）。计划参数条已移除：页面上
-        没有可编辑的计划参数控件，页头摘要只读回显基础金额与止盈点；页头只剩
-        标题与三个页级按钮；止盈记录紧跟买入记录、排在策略对比之前。"""
+        """E2E-537（六十一轮，六十二/六十三/七十轮改）：页头 → 计划实况（主卡：
+        当前轮 → 本期行动 → 买卖记录折叠区 → 规则口径折叠区）→ 历史参考（研究
+        折叠区：模拟参考 → 策略对比）。七十轮起三条折叠区默认收起——首屏只剩
+        主卡一个焦点；展开后区内顺序不变。计划参数条保持移除：页面上没有可
+        编辑的计划参数控件，页头摘要只读回显基础金额与止盈点。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
         root = page.locator(".dca-plan-page")
         expect(root).to_be_visible()
+
+        # 三条折叠区默认收起（七十轮：记录 / 规则 / 研究都不与主卡抢首屏）
+        for hook in ("[data-plan-records]", "[data-plan-rules]",
+                     "[data-plan-research]"):
+            expect(page.locator(hook)).not_to_have_attribute("open", "")
 
         # 三层：DOM 顺序与视觉顺序一致
         layers = [".ps-head", '[data-plan-zone="live"]', '[data-plan-zone="ref"]']
         for a, b in zip(layers, layers[1:]):
             assert _precedes(page, a, b), f"{a} 应先于 {b}"
             assert _top(page, a) < _top(page, b), f"{a} 应在 {b} 上方"
-        # 实况区内（六十三轮起当前轮在前）：当前轮 → 行动 → 买入记录 → 止盈记录 → 规则口径
-        live = ['[data-plan-round]', '[data-plan-action]', '[data-plan-buys]',
-                '[data-plan-tps]', '[data-plan-rules]']
+        # 实况区内：当前轮 → 行动 → 买卖记录折叠条 → 规则口径折叠条
+        live = ['[data-plan-round]', '[data-plan-action]', '[data-plan-records]',
+                '[data-plan-rules]']
         for a, b in zip(live, live[1:]):
             assert _precedes(page, a, b), f"{a} 应先于 {b}"
             assert _top(page, a) < _top(page, b), f"{a} 应在 {b} 上方"
-        # 参考区内：模拟参考 → 策略对比；止盈记录在策略对比之前（六十一轮前被夹在中间）
+        # 折叠条摘要带计数（期数/轮数随数据走）与研究区定位语
+        expect(page.locator("[data-plan-records] .ps-fold-meta")
+              ).to_contain_text("每期买入 4 期 · 止盈 1 轮")
+        expect(page.locator("[data-plan-research] .ps-fold-meta")
+              ).to_contain_text("不构成操作建议")
+
+        # 展开记录区：买入在前、止盈在后；展开研究区：模拟参考在策略对比前
+        page.locator("[data-plan-records] summary").click()
+        assert _top(page, "[data-plan-buys]") < _top(page, "[data-plan-tps]")
+        page.locator("[data-plan-research] > summary").click()
         assert _precedes(page, "[data-plan-ref]", "[data-tp-compare]")
-        assert _top(page, "[data-plan-tps]") < _top(page, "[data-plan-ref]")
         assert _top(page, "[data-plan-ref]") < _top(page, "[data-tp-compare]")
 
         # 计划参数条已移除：基础金额 / 期望月投 / 止盈点只能在「设置计划」弹窗里改
@@ -1882,6 +1913,9 @@ class TestDcaPlanLayout:
                                                         "count": len(navs), "navs": navs,
                                                         "risk": None})))
         _open_plan(page, frontend_port)
+        # 七十轮：策略对比收进默认收起的研究折叠区——先展开（触发净值图按
+        # 真实尺寸重绘）再断言画布与行高亮
+        page.locator("[data-plan-research] > summary").click()
         expect(page.locator("[data-tp-chart] canvas").first).to_be_visible(timeout=5_000)
         tables = page.locator("[data-tp-compare] table")
         w10, full = tables.nth(0), tables.nth(1)
@@ -1969,6 +2003,7 @@ class TestDcaPlanLayout:
         13 行 → 出分页器。规则口径与策略说明默认折叠，点开可见全文。"""
         _, frontend_port = servers
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-research] > summary").click()   # 七十轮：研究收进折叠区
         buys = page.locator("[data-plan-buys]")
         expect(buys.locator("tbody tr")).to_have_count(4)
         assert len(_plan_body()["buys"]) + len(_EXTRA_BUY_DATES) == 13
@@ -2022,6 +2057,7 @@ class TestDcaPlanLayout:
         _, frontend_port = servers
         page.set_viewport_size({"width": 1600, "height": 900})
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-research] > summary").click()   # 七十轮：研究收进折叠区
         tables = page.locator("[data-tp-compare] table")
         expect(tables).to_have_count(2)
         y0, y1 = (t.bounding_box()["y"] for t in tables.all())
@@ -2064,6 +2100,7 @@ class TestDcaPlanLayout:
 
         page.route("**/api/funds/dca/tp-compare*", hold)
         _open_plan(page, frontend_port)
+        page.locator("[data-plan-research] > summary").click()   # 七十轮：研究收进折叠区
         loading = page.locator("[data-tp-compare-loading]")
         expect(loading).to_be_visible()
         expect(loading).to_contain_text("正在加载止盈策略对比")
