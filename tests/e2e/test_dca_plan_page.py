@@ -171,6 +171,9 @@ PLAN_BODY_FULL = {
               "months_bought": 4},
     "pending_buy": None,
     "next_buy_date": "2027-05-10",
+    "next_buy": {"date": "2027-05-10", "nav_date": "2027-04-30",
+                 "nav": 2.6, "drawdown": -0.219, "mult": 2.0,
+                 "amount": 2000.0},
     "buys": [
         {"date": "2026-12-02", "nav": 2.9064, "mult": 2.0, "amount": 2000.0,
          "shares": 687.5},
@@ -246,6 +249,8 @@ def _plan_body(deleted=None, manuals=None, base_body=None):
             t["net_profit"] = round(t["net_profit"] * factor, 2)
             t["sub_fee"] = round(t["sub_fee"] * factor, 2)
             t["redeem_fee"] = round(t["redeem_fee"] * factor, 2)
+        if b.get("next_buy") and b["next_buy"].get("amount") is not None:
+            b["next_buy"]["amount"] = round(b["next_buy"]["amount"] * factor, 2)
     return b
 
 
@@ -1333,6 +1338,54 @@ class TestDcaPlanPage:
         state["profit_rate"] = None
         _open_plan(page, frontend_port)
         expect(item.locator(".dc-value")).to_have_text("—")
+
+    def test_next_buy_preview_in_done_state(self, servers, page,
+                                            mock_plan_full):
+        """E2E-548（七十三轮）：已完成态行动串补「下期预估金额」——本月已扣
+        （pending_buy=None）时显示 next_buy.amount（ps-cell-key 蓝键值，口径
+        同待扣款态：回撤档/当前轮浮盈档镜像引擎分派、以扣款日实际回撤/浮盈
+        为准，title 带计算依据）；盈亏梯度停投（mult=0、amount=None）→ 显
+        「停投」、退灰调、标题切浮盈口径；旧后端无 next_buy 字段 → 整格
+        不渲染（兼容降级）。"""
+        _, frontend_port = servers
+        _open_plan(page, frontend_port)
+        item = page.locator(".dc-item", has_text="下期预估金额")
+        expect(item.locator(".dc-value")).to_have_text("2,000 元")
+        expect(item.locator(".dc-label")).to_have_text("下期预估金额")
+        assert "实际回撤" in (item.get_attribute("title") or "")
+        assert "ps-cell-key" in (item.get_attribute("class") or "")
+        # 同串其余事实在场：本期扣款已完成、止盈提醒
+        expect(page.locator(".dc-item", has_text="本期扣款")
+              ).to_contain_text("已完成 ✓")
+
+        # 盈亏梯度停投（mult=0、round_pr 在场）→「停投」、非蓝调、浮盈口径标题
+        state = {"mult": 0.0, "amount": None, "round_pr": 0.021}
+
+        def plan_handler(route):
+            b = _plan_body()
+            b["next_buy"] = {**b["next_buy"], "mult": state["mult"],
+                             "amount": state["amount"],
+                             "round_pr": state["round_pr"]}
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(b))
+
+        page.route("**/api/funds/dca/plan*", plan_handler)
+        _open_plan(page, frontend_port)
+        expect(item.locator(".dc-value")).to_have_text("停投")
+        assert "实际浮盈" in (item.get_attribute("title") or "")
+        assert "ps-cell-key" not in (item.get_attribute("class") or "")
+
+        # 旧后端兼容：响应无 next_buy 字段 → 整格不渲染，不报错
+        page.unroute("**/api/funds/dca/plan*")
+        page.route("**/api/funds/dca/plan*", lambda route: route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps({k: v for k, v in _plan_body().items()
+                             if k != "next_buy"})))
+        _open_plan(page, frontend_port)
+        expect(page.locator(".dc-item", has_text="下期预估金额")
+              ).to_have_count(0)
+        expect(page.locator(".dc-item", has_text="本期扣款")
+              ).to_contain_text("已完成 ✓")
 
     def test_config_dialog_actual_sub_rate(self, servers, page):
         """E2E-535（六十轮）：「设置计划」弹窗新增「实际申购费率（%，可选）」——

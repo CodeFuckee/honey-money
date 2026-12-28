@@ -8,7 +8,8 @@
 - 缺省不变量：不传新参数 == 显式传缺省值（夜更回测行为逐字节不变的锚）；
 - build_plan：当前轮派生（invested/value/profit_rate）、止盈轮次表、
   本月扣款预告 pending_buy（最新净值日所在月未买入时按引擎同口径回撤
-  预估倍数）、next_buy_date 日历推进；
+  预估倍数）、下期扣款预估 next_buy（本月已消耗时，七十三轮）、
+  next_buy_date 日历推进；
 - 端点：路由存在、死 DSN → 200 down（降级契约同族）。
 """
 
@@ -261,6 +262,94 @@ class TestBuildPlan:
                                   method="dd_ladder", tp=0.99, base=1000,
                                   buy_day=10, start="2024-01-01")
         assert out["next_buy_date"] == "2025-02-10"
+
+    def test_next_buy_preview_when_month_consumed(self):
+        """七十三轮：本月已消耗（pending_buy=None）→ next_buy 给「下期该买
+        多少」参考——口径与 pending 一致、与引擎分派镜像（amount=base×mult、
+        date=next_buy_date）；等额方式恒 1×；pending 在场时 next_buy=None
+        不重复预告。"""
+        g = np.full(105, 0.001)   # 数据至 2024-04-14：4/10 已买 → 本月已消耗
+        out = self._plan(g, method="amount")
+        assert out["pending_buy"] is None
+        assert out["next_buy"]["date"] == "2024-05-10"
+        assert out["next_buy"]["mult"] == 1.0           # 等额恒 1×（引擎同）
+        assert out["next_buy"]["amount"] == pytest.approx(1000.0)
+        assert out["next_buy"]["round_pr"] is None      # 非盈亏梯度方式不带浮盈口径
+        assert -1.0 < out["next_buy"]["drawdown"] <= 0.0
+
+        out = self._plan(g, method="dd_ladder")
+        assert out["pending_buy"] is None
+        assert out["next_buy"]["mult"] == 1.0           # 全程缓涨无回撤 → 1×
+        assert out["next_buy"]["amount"] == pytest.approx(1000.0)
+        assert out["next_buy"]["nav_date"] == "2024-04-14"
+
+        out2 = self._plan(np.full(95, 0.001))           # 4 月未到 10 号 → 预告在场
+        assert out2["pending_buy"] is not None
+        assert out2["next_buy"] is None
+
+    def test_mult_of_mirrors_engine_dispatch(self):
+        """七十三轮：_mult_of 与 simulate 买入分派逐位镜像——回撤档/浮盈档
+        优先/浮亏半边/等额等份额恒 1×/无持仓浮盈无定义落 1×。"""
+        f = dca_plan._mult_of
+        # 等额/等份额恒 1×
+        assert f("amount", -0.25, 0.5, True) == 1.0
+        assert f("share", None, None, False) == 1.0
+        # 回撤梯度：dd ≤ 阈值取最深档；浮盈口径不参与
+        assert f("dd_ladder", -0.05, 0.5, True) == 1.0
+        assert f("dd_ladder", -0.15, None, False) == 1.5
+        assert f("dd_ladder", -0.25, 0.5, True) == 2.0
+        assert f("dd_ladder_deep", -0.25, 0.5, True) == 1.5
+        assert f("profit_dd_ladder", -0.25, -0.5, True) == 1.5   # 深梯度 −25% → 1.5×
+        # 盈亏阶梯：浮盈档 ≥ 阈值优先（pl_ladder_stop 浮盈 ≥0 即停投 mult=0）
+        assert f("pl_ladder_stop", None, 0.02, True) == 0.0
+        assert f("pl_ladder_stop", None, -0.05, True) == 1.0
+        assert f("pl_ladder_stop", None, -0.15, True) == 1.5
+        assert f("pl_ladder_stop", None, -0.25, True) == 2.0
+        # 浮盈无定义（无持仓）→ 1×（引擎 invested=0 同口径）
+        assert f("pl_ladder_stop", None, 0.02, False) == 1.0
+        # pl_ladder_deep：加码半边深档 + 减码半边同 pl_ladder
+        assert f("pl_ladder_deep", None, -0.25, True) == 1.5
+        assert f("pl_ladder_deep", None, -0.35, True) == 2.0
+        assert f("pl_ladder_deep", None, 0.10, True) == 0.5
+        assert f("pl_ladder_deep", None, 0.25, True) == 0.0
+        # pl_ladder 浮盈 ≥10% 减半、≥20% 停投
+        assert f("pl_ladder", None, 0.15, True) == 0.5
+        assert f("pl_ladder", None, 0.25, True) == 0.0
+        assert f("pl_ladder", None, -0.15, True) == 1.5
+        # profit_dd_ladder：浮盈档优先（≥ 取最高档）、未触发落深回撤档
+        assert f("profit_dd_ladder", -0.25, 0.15, True) == 0.5
+        assert f("profit_dd_ladder", -0.25, 0.25, True) == 0.25
+        assert f("profit_dd_ladder", -0.25, 0.02, True) == 1.5    # 未触发浮盈档 → 落深回撤档
+
+    def test_preview_profit_ladder_follows_round_pr(self):
+        """build_plan 预告按盈亏梯度口径：缓涨期 pl_ladder_stop 浮盈 ≥0 →
+        本期预告「停投」（mult=0、amount=None——按规则该月不扣款，无买入
+        事件故 pending 一直在场、next_buy 不重复预告）；深跌期浮亏 ≥10% →
+        加码档；无持仓首期浮盈无定义 → 1×；dd_ladder 不受浮盈口径影响。"""
+        out = self._plan(np.full(105, 0.001), method="pl_ladder_stop")
+        assert out["pending_buy"] is not None      # 4/10 按规则停投 → 无买入事件
+        assert out["pending_buy"]["round_pr"] > 0
+        assert out["pending_buy"]["mult"] == 0
+        assert out["pending_buy"]["amount"] is None
+        assert out["next_buy"] is None             # 预告在场时不重复下期预告
+        out2 = self._plan(np.full(95, 0.001), method="pl_ladder_stop")
+        assert out2["pending_buy"]["mult"] == 0    # 2/3 月停投消耗、4 月预告停投
+        g = np.full(100, 0.001)
+        g[40:] = -0.02
+        out3 = self._plan(g, method="pl_ladder_stop")
+        assert out3["pending_buy"]["round_pr"] is not None
+        assert out3["pending_buy"]["round_pr"] < 0
+        assert out3["pending_buy"]["mult"] in (1.5, 2.0)
+        assert out3["pending_buy"]["amount"] > 1000.0
+        out4 = self._plan(np.full(3, 0.001), method="pl_ladder_stop",
+                          start="2024-05-01")   # 起始日在数据后 → 真无持仓
+        assert out4["state"]["rounds"] == 0
+        assert out4["pending_buy"]["mult"] == 1.0
+        assert out4["pending_buy"]["amount"] == pytest.approx(1000.0)
+        assert out4["pending_buy"]["round_pr"] is None
+        out5 = self._plan(g, method="dd_ladder")
+        assert out5["pending_buy"]["round_pr"] is None
+        assert out5["pending_buy"]["mult"] == 2.0       # 回撤 ≥20% → 2×
 
 
 # ===== 端点 =====

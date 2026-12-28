@@ -13,8 +13,11 @@
   ÷ 成交日单位净值 × 最新单位净值，与天天基金「确认份额 × 最新净值」
   同式——缺行区间不再只计末一日涨跌，日增长率两位小数舍入不再累积；
 - 本月未到扣款日/最新净值日早于 buy_day → pending_buy 预告：按最新净值
-  的回撤预估倍数与金额，**以扣款日实际回撤为准**（倍数只对回撤/浮盈亏
-  梯度方式可预估，等额/等份额恒 1×）；
+  的回撤/当前轮浮盈预估倍数与金额，**以扣款日实际回撤/浮盈为准**
+  （七十三轮：预估器扩为引擎分派完整镜像——回撤梯度/盈亏梯度/等额等
+  份额恒 1×、mult=0 停投）；
+- 本月已消耗 → next_buy 下期预告（七十三轮）：已完成态行动串
+  「下期预估金额」的数据源，口径与 pending_buy 完全一致；
 - 「当前轮进行中」状态（本轮已投/市值/浮盈/距止盈线）由 flows/buy_events
   派生——引擎 cur_* 已是已落袋口径（三十二轮），计划页展示的是进行中轮次；
   市值取引擎 cur_market_value（**扣赎回费前**，与止盈触发线、天天基金
@@ -36,7 +39,8 @@ from fastapi import HTTPException
 
 from . import config, dca_store, settings_store, tp_compare
 from .dca_api import _parse_method, _parse_tp, _safe
-from .dca_backtest import (DD_LADDERS, DCA_METHODS, TAKE_PROFIT,
+from .dca_backtest import (DD_LADDERS, DCA_METHODS, PROFIT_LADDERS,
+                           PL_LOSS_LADDERS, TAKE_PROFIT,
                            TP_THRESHOLDS,
                            FeeSchedule,
                            _load_basic, _load_nav, _load_scale,
@@ -207,12 +211,26 @@ def _finite_nav(val) -> float | None:
     return round(v, 4) if math.isfinite(v) else None
 
 
-def _mult_of(method: str, dd: float | None):
-    """回撤梯度方式的倍数预估（dd 为 None 或非梯度方式 → None）。"""
+def _mult_of(method: str, dd: float | None, pr: float | None = None,
+             has_position: bool = False):
+    """倍数预估（七十三轮扩为引擎分派的完整镜像）：口径与 simulate 买入
+    分派逐位一致——①浮盈档优先（PROFIT_LADDERS，pr ≥ 阈值取最高档，
+    仅持仓时有效）；②未触发落浮亏半边（PL_LOSS_LADDERS，pr ≤ 阈值取
+    最深档）或回撤档（DD_LADDERS，dd ≤ 阈值取最深档）；③余者/等额/
+    等份额 1×（与引擎 invested=0 无浮盈定义同口径）。mult=0 表示按规则
+    当期停投（pl_ladder 系浮盈档），amount 侧置 None 由前端显「停投」。"""
+    pr_ladder = PROFIT_LADDERS.get(method)
+    pl_loss = PL_LOSS_LADDERS.get(method)
     ladder = DD_LADDERS.get(method)
-    if ladder is None or dd is None:
-        return None
-    return next((mv for th, mv in reversed(ladder) if dd <= th), 1.0)
+    mult = None
+    if pr_ladder and has_position and pr is not None:
+        mult = next((mv for th, mv in reversed(pr_ladder) if pr >= th), None)
+        if mult is None and pl_loss:
+            mult = next((mv for th, mv in reversed(pl_loss) if pr <= th), None)
+    if mult is None:
+        mult = (next((mv for th, mv in reversed(ladder) if dd <= th), 1.0)
+                if ladder else 1.0)
+    return mult
 
 
 def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
@@ -325,13 +343,19 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
     pending = None
     if ref_month not in consumed_months:
         dd = float(adj[-1] / max(adj) - 1.0)   # 历史最高含当日（引擎同口径）
-        mult = _mult_of(method, dd)
+        has_pos = cur_invested is not None and cur_invested > 0
+        mult = _mult_of(method, dd, cur_pr, has_pos)
         pending = {"month": cur_month,
                    "nav_date": str(end_date.date()),
                    "nav": round(float(adj[-1]), 4),
                    "drawdown": round(dd, 4),
+                   "round_pr": (round(cur_pr, 6)
+                                if (has_pos and cur_pr is not None
+                                    and (PROFIT_LADDERS.get(method)
+                                         or PL_LOSS_LADDERS.get(method)))
+                                else None),
                    "mult": mult,
-                   "amount": (round(base * mult, 2) if mult is not None
+                   "amount": (round(base * mult, 2) if mult not in (None, 0)
                               else None)}
 
     # —— 下一个扣款日：活动月已扣款/已删/有手动记录 → 下月 buy_day 号；
@@ -356,6 +380,29 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
         else:
             next_y, next_m = y + (mth == 12), (mth % 12) + 1
             next_buy_date = f"{next_y:04d}-{next_m:02d}-{buy_day:02d}"
+
+    # —— 下期扣款预估（2026-12-28 七十三轮：本月已消耗/无 pending 时给
+    #     「下期该买多少」的参考。口径与 pending 一致：_mult_of 完整镜像
+    #     引擎分派——回撤档 / 浮盈亏档（持仓口径，七十三轮扩展，等额等份额
+    #     恒 1×）；mult=0 停投置 amount=None，前端显「停投」；预估均以
+    #     扣款日实际回撤/浮盈为准）——
+    next_buy = None
+    if pending is None:
+        dd = float(adj[-1] / max(adj) - 1.0)
+        has_pos = cur_invested is not None and cur_invested > 0
+        mult = _mult_of(method, dd, cur_pr, has_pos)
+        next_buy = {"date": next_buy_date,
+                    "nav_date": str(end_date.date()),
+                    "nav": round(float(adj[-1]), 4),
+                    "drawdown": round(dd, 4),
+                    "round_pr": (round(cur_pr, 6)
+                                 if (has_pos and cur_pr is not None
+                                     and (PROFIT_LADDERS.get(method)
+                                          or PL_LOSS_LADDERS.get(method)))
+                                 else None),
+                    "mult": mult,
+                    "amount": (round(base * mult, 2) if mult not in (None, 0)
+                               else None)}
 
     # —— 净值与回测/回撤锚点（四十二轮）：最新单位/累计/复权净值、复权因子、
     # 全史最高复权净值（回撤计算锚点）与峰值日期、以及全史首日基准 ——
@@ -406,6 +453,7 @@ def build_plan(nav: pd.DataFrame, name: str, fund_type: str, *,
                   "realized": res["realized"],
                   "months_bought": len(buys)},
         "pending_buy": pending,
+        "next_buy": next_buy,
         "next_buy_date": next_buy_date,
         "buys": buys,
         "tps": tps,
@@ -426,9 +474,11 @@ def fetch_dca_plan(dsn: str, code: str | None = None, *,
     （无记录回落 000311）；其余每项按「显式传参 > fund_dca_plan_prefs
     落库值 > 默认值」解析。费率口径 disc（A 类一折）。
 
-    响应（status=up）：fund/window/plan/state/pending_buy/next_buy_date/
-    buys/tps/deleted_buys/manual_buys/saved_tp/saved_prefs/active_code +
-    reference（该基金同方法同止盈线的全史回测快照行，缺行或锁超时 null）。
+    响应（status=up）：fund/window/plan/state/pending_buy/next_buy/
+    next_buy_date/buys/tps/deleted_buys/manual_buys/saved_tp/saved_prefs/
+    active_code + reference（该基金同方法同止盈线的全史回测快照行，缺行或
+    锁超时 null）。next_buy 仅在本月已消耗（pending_buy=None）时非空——
+    已完成态行动串「下期预估金额」的数据源，口径与 pending_buy 一致。
     降级契约同族：PG 不可达/无基金数据 → 200 status=down。
     """
     explicit_code = str(code).strip() if code is not None and str(code).strip() else None

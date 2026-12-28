@@ -2257,7 +2257,7 @@ const dcaTargetMult = computed(() => {
 const dcaTargetSourceShort = computed(() => ({
   plan: '已完成止盈轮次', history: '历史回测', default: '默认',
 }[dcaTargetMult.value.source]))
-const dcaPlanMultText = m => m == null ? '按规则' : m + '×'
+const dcaPlanMultText = m => m == null ? '按规则' : (m === 0 ? '停投' : m + '×')
 // 六十一轮（版式重排，纯展示）：当前浮盈距止盈线的进度条——浮盈 ÷ 止盈线，
 // 钳制 0~100%（0% = 刚回本、100% = 触达止盈线；浮亏时恒 0）。只把既有两个
 // 数字画成刻度，不引入任何新口径；无持仓或止盈线无效时不渲染
@@ -5626,7 +5626,9 @@ watch(
                     <!-- 本期行动（七十二轮）：一行内联键值串——label+value 同行、
                          基线对齐，一屏只有「要做什么」不再是三块统计格。待扣款态
                          唯一蓝焦点=本期预估金额（倍数/回撤为灰调限定对）；已完成态
-                         零蓝色，绿色只剩「已完成 ✓」小字。原格下方的 12px 提示行
+                         蓝焦点=下期预估金额（七十三轮：本月已扣后「下次该买多少」，
+                         后端 next_buy 字段、口径同待扣款态；旧后端无字段时整格
+                         不渲染），绿色只剩「已完成 ✓」小字。原格下方的 12px 提示行
                          全部转入 title（扣款日/止盈口径细则另见「规则与口径」折叠区） -->
                     <div class="ps-action" data-plan-action>
                       <div class="ps-action-panel">
@@ -5637,8 +5639,11 @@ watch(
                             <div class="dc-label">下期扣款日</div>
                             <div class="dc-value mono">{{ dcaPlan.body.next_buy_date }}</div>
                           </div>
-                          <div class="dc-item ps-cell ps-cell-key"
-                            :title="`按最新净值（${dcaPlan.body.pending_buy.nav_date}）距全史高点回撤 ${pct1(dcaPlan.body.pending_buy.drawdown)} 预估——以扣款日实际回撤为准`">
+                          <div class="dc-item ps-cell"
+                            :class="dcaPlan.body.pending_buy.amount != null ? 'ps-cell-key' : ''"
+                            :title="dcaPlan.body.pending_buy.round_pr != null
+                              ? `按当前轮浮盈 ${pct1(dcaPlan.body.pending_buy.round_pr)} 分档预估——以扣款日实际浮盈为准`
+                              : `按最新净值（${dcaPlan.body.pending_buy.nav_date}）距全史高点回撤 ${pct1(dcaPlan.body.pending_buy.drawdown)} 预估——以扣款日实际回撤为准`">
                             <div class="dc-label">本期预估金额</div>
                             <div class="dc-value">{{ dcaPlan.body.pending_buy.amount != null ? fmt(Math.round(dcaPlan.body.pending_buy.amount)) + ' 元' : dcaPlanMultText(dcaPlan.body.pending_buy.mult) }}</div>
                           </div>
@@ -5658,6 +5663,18 @@ watch(
                             :title="`每月 ${dcaPlanDay} 号扣款，遇非交易日顺延至下一净值日`">
                             <div class="dc-label">下期扣款日</div>
                             <div class="dc-value mono">{{ dcaPlan.body.next_buy_date }}</div>
+                          </div>
+                          <!-- 七十三轮：下期预估金额——本月已扣后「下次该买多少」
+                               的参考，口径与待扣款态一致（最新净值回撤 × 回撤梯度
+                               倍数，以扣款日实际回撤为准；旧后端无 next_buy 字段
+                               或非梯度方式时回退/不渲染） -->
+                          <div class="dc-item ps-cell" v-if="dcaPlan.body.next_buy"
+                            :class="dcaPlan.body.next_buy.amount != null ? 'ps-cell-key' : ''"
+                            :title="dcaPlan.body.next_buy.round_pr != null
+                              ? `按当前轮浮盈 ${pct1(dcaPlan.body.next_buy.round_pr)} 分档预估——以扣款日实际浮盈为准`
+                              : `按最新净值（${dcaPlan.body.next_buy.nav_date}）距全史高点回撤 ${pct1(dcaPlan.body.next_buy.drawdown)} 预估——以扣款日实际回撤为准`">
+                            <div class="dc-label">下期预估金额</div>
+                            <div class="dc-value">{{ dcaPlan.body.next_buy.amount != null ? fmt(Math.round(dcaPlan.body.next_buy.amount)) + ' 元' : dcaPlanMultText(dcaPlan.body.next_buy.mult) }}</div>
                           </div>
                           <div class="dc-item ps-cell"
                             :title="`本月 ${dcaPlanDay} 号已按当时回撤档位执行，下月同日再扣`">
@@ -8566,7 +8583,7 @@ body {
    同行基线对齐，对与对之间 44px 间距分界；窄容器按对折行。待扣款态唯一
    蓝焦点=本期预估金额（ps-cell-key 沿用 20px 主题色），预估倍数/当前回撤
    为 ps-cell-dim 灰调限定对（12px 标签 + 14px 灰值，样式沿用全局分级）；
-   已完成态无蓝色，绿色只剩 15px「已完成 ✓」小字 */
+   已完成态蓝焦点=下期预估金额（七十三轮），绿色只剩 15px「已完成 ✓」小字 */
 .ps-action-panel { padding: 0; background: transparent; }
 .ps-action-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px 44px; }
 .ps-action-row .dc-item { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
