@@ -5519,7 +5519,7 @@ watch(
             <div class="dca-plan-page">
               <!-- ① 页头：标题 + 计划摘要（只读）+ 页级操作 -->
               <div class="toolbar ps-head">
-                <h2 class="h1">我的定投计划<span class="ps-summary"><b class="ps-summary-fund">{{ dcaPlan.body?.fund ? `${dcaPlan.body.fund.code} ${dcaPlan.body.fund.name}` : dcaPlanCode }}</b> · {{ dcaModeLabelOf(dcaPlanMethod) }}<template v-if="dcaPlanHydrated || dcaPlanOverrides.base || dcaPlanOverrides.tp"> · 基础 {{ fmt(dcaPlanBase) }} 元</template> · 每月 {{ dcaPlanDay }} 号<template v-if="dcaPlanHydrated || dcaPlanOverrides.base || dcaPlanOverrides.tp"> · 止盈 {{ pct0(dcaPlanTp) }}</template> · {{ dcaPlanStart }} 起投<span class="ps-summary-meta" v-if="dcaPlan.body?.window?.end" data-plan-nav-end> · 净值数据截至 {{ dcaPlan.body.window.end }}</span></span></h2>
+                <h2 class="h1">我的定投计划<span class="ps-summary"><span class="ps-summary-line"><b class="ps-summary-fund">{{ dcaPlan.body?.fund ? `${dcaPlan.body.fund.code} ${dcaPlan.body.fund.name}` : dcaPlanCode }}</b> · {{ dcaModeLabelOf(dcaPlanMethod) }}</span><span class="ps-summary-line"><template v-if="dcaPlanHydrated || dcaPlanOverrides.base || dcaPlanOverrides.tp">基础 {{ fmt(dcaPlanBase) }} 元 · </template>每月 {{ dcaPlanDay }} 号<template v-if="dcaPlanHydrated || dcaPlanOverrides.base || dcaPlanOverrides.tp"> · 止盈 {{ pct0(dcaPlanTp) }}</template> · {{ dcaPlanStart }} 起投<span class="ps-summary-meta" v-if="dcaPlan.body?.window?.end" data-plan-nav-end> · 净值数据截至 {{ dcaPlan.body.window.end }}</span></span></span></h2>
                 <div class="toolbar-right">
                   <button class="btn" title="查看当前定投基金的净值历史走势（单位/累计/回测复权三线）"
                     @click="openDcaNavChart">净值走势</button>
@@ -5557,33 +5557,38 @@ watch(
                   <section class="card ps-card ps-main-card">
                     <!-- 当前这一轮：左侧浮盈主数 + 距止盈线进度刻度，右侧核心两格 -->
                     <div class="ps-round" data-plan-round>
+                      <div class="ps-zone-label">当前这一轮</div>
+                      <!-- 七十一轮：三格共享一行（浮盈 5 : 距止盈线 4 : 已落袋 4，
+                           细竖线分隔）——消除旧版「300px 窄列 + 两格拉到两端」的
+                           中部空白带；止盈进度条移出窄列、横贯全卡，进度条才有
+                           空间讲「离止盈线还有多远」 -->
                       <div class="ps-round-body">
                         <div class="dc-item ps-cell ps-hero" title="当前轮浮盈率 = 市值 / 已投入 - 1；达止盈线即全仓止盈。市值按净值口径：申购净额 ÷ 成交日单位净值 × 最新单位净值（与基金 APP「份额 × 最新净值」同式），申购费率见「每期买入记录」">
                           <div class="dc-label">当前浮盈<span class="ps-hint ps-hint--inline" v-if="dcaTpProgress == null">止盈线 {{ pct0(dcaPlanTp) }}</span></div>
                           <div class="dc-value"><span v-if="dcaPlan.body.state.profit_rate != null"
                             :class="dcaPlan.body.state.profit_rate >= 0 ? 'chg-up' : 'chg-down'">{{ pct3(dcaPlan.body.state.profit_rate) }}</span><span v-else class="ps-na">—</span></div>
-                          <template v-if="dcaTpProgress != null">
-                            <div class="ps-tp-track" aria-hidden="true"><i class="ps-tp-fill"
-                              :style="{ '--tp-p': dcaTpProgress / 100 }"></i></div>
-                            <div class="ps-tp-ends"><span>0% 回本</span><span>止盈线 {{ pct0(dcaPlanTp) }}</span></div>
-                          </template>
                         </div>
                         <!-- 主区仅留两个每天要看的数（六十七轮）：距止盈线配进度条
                              一眼可读、已落袋是计划累计成果；投入/市值/轮况收进
                              「数据详情」抽屉 -->
-                        <div class="dc-grid ps-cells ps-cells-2">
-                          <div class="dc-item ps-cell" title="距止盈线还差多少个百分点（负数=已越线）">
-                            <div class="dc-label">距止盈线</div>
-                            <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
-                            <div class="ps-hint">浮盈口径</div>
-                          </div>
-                          <div class="dc-item ps-cell" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">
-                            <div class="dc-label">已落袋收益</div>
-                            <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) > 0 ? 'chg-up' : (dcaPlan.body.state.realized || 0) < 0 ? 'chg-down' : ''">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
-                            <div class="ps-hint">计划窗口 · 已止盈轮次合计</div>
-                          </div>
+                        <div class="dc-item ps-cell" title="距止盈线还差多少个百分点（负数=已越线）">
+                          <div class="dc-label">距止盈线</div>
+                          <div class="dc-value">{{ dcaPlan.body.state.tp_gap != null ? pct1(dcaPlan.body.state.tp_gap) : '—' }}</div>
+                          <div class="ps-hint">浮盈口径</div>
+                        </div>
+                        <div class="dc-item ps-cell" title="计划开始以来已止盈轮次的净落袋合计（回款−投入，含申赎费），不含当前持仓浮盈浮亏">
+                          <div class="dc-label">已落袋收益</div>
+                          <div class="dc-value"><span :class="(dcaPlan.body.state.realized || 0) > 0 ? 'chg-up' : (dcaPlan.body.state.realized || 0) < 0 ? 'chg-down' : ''">{{ fmt(Math.round(dcaPlan.body.state.realized || 0)) + ' 元' }}</span></div>
+                          <div class="ps-hint">计划窗口 · 已止盈轮次合计</div>
                         </div>
                       </div>
+                      <!-- 止盈进度（全宽一条）：0% 回本 → 止盈线；无持仓/止盈线
+                           为 0 时整块隐藏（标签旁内联 hint 兜底口径） -->
+                      <template v-if="dcaTpProgress != null">
+                        <div class="ps-tp-track" aria-hidden="true"><i class="ps-tp-fill"
+                          :style="{ '--tp-p': dcaTpProgress / 100 }"></i></div>
+                        <div class="ps-tp-ends"><span>0% 回本</span><span>止盈线 {{ pct0(dcaPlanTp) }}</span></div>
+                      </template>
                     </div>
 
                     <!-- 本期行动（六十八轮）：去蓝盒与左缘条，改为细线上下分区——
@@ -5591,7 +5596,7 @@ watch(
                          一段整段移除——扣款日/止盈口径已由各格 hint 覆盖） -->
                     <div class="ps-action" data-plan-action>
                       <div class="ps-action-panel">
-                        <div class="ps-action-label">本期行动</div>
+                        <div class="ps-zone-label">本期行动</div>
                         <div class="dc-grid ps-cells ps-cells-2" v-if="dcaPlan.body.pending_buy">
                           <div class="dc-item ps-cell">
                             <div class="dc-label">下期扣款日</div>
@@ -5870,7 +5875,7 @@ watch(
                               <div class="ps-hint">全史资金加权</div>
                             </div>
                             <div class="dc-item ps-cell ps-cell-dim">
-                              <div class="dc-label">已落袋收益</div>
+                              <div class="dc-label">模拟落袋收益</div>
                               <div class="dc-value">{{ dcaPlan.body.reference.realized != null ? fmt(Math.round(dcaPlan.body.reference.realized)) + ' 元' : '—' }}</div>
                               <div class="ps-hint">不含当前持仓</div>
                             </div>
@@ -8346,11 +8351,16 @@ body {
 }
 
 /* ===== 定投计划页版式（2026-12-24 六十一轮重排；2026-12-28 六十八轮
-   「做减法」整体重设计；同日七十轮渐进披露）：应用户「组织混乱、
-   重点过多」三轮反馈——字号与色彩减到头后，七十轮确认病根是默认可见的
-   信息总量：主卡之外的两张记录表、参考六格与策略对比（两张 18 行大表 +
-   净值图）全部默认收进折叠条（ps-fold，语言同主卡数据详情抽屉），首屏
-   只剩主卡一个视觉焦点；分区标题取消、区内卡片压平避免卡中卡。
+   「做减法」整体重设计，同日七十轮渐进披露，七十一轮层级重建）：
+   应用户四轮「组织混乱/不美观」反馈，七十一轮确认病根是首屏五个同形
+   白卡矩形（主卡 + 四条折叠条外形一致，主次全靠猜）与主卡内部失衡
+   （300px 窄列主数 + 两格被拉到两端，中部 ~400px 空白带）。本轮：
+   ① 主卡三格共享一行 5:4:4、细竖线分隔，止盈进度条移出窄列横贯全卡
+     （E2E 无进度条断言，DOM 移动）；行动区格子改「定宽靠左」不再拉满。
+   ② 页面级折叠条去卡框改手风琴（无底色、文字贴左缘、每条下缘一条线，
+     标题升 14px）——主卡成为首屏唯一白卡，层级只留「白卡 / 一行手风琴」
+     两档；摘要行拆两行（实体行 + 参数链行）。
+   ③ 参考区「已落袋收益」改名「模拟落袋收益」，消除与主卡同名异义。
    沿用六十八轮的平静语言：
    ① 白卡 + 细线，无渐变无彩底；蓝色只给「本期预估金额 / 进度条 / 链接 /
       最优标签」，红涨绿跌沿用全局，其余一律灰阶。
@@ -8358,17 +8368,21 @@ body {
       本期预估金额）→ 16px 核心格（距止盈线 · 已落袋）→ 14px 参考格，说明 12px。
    ③ 表格减重：表头透明底 12px 灰字、行距收紧、斑马纹极淡、操作列幽灵按钮。
    类名统一 ps- 前缀并限定在 .dca-plan-page 下，不动其他页共用的 .dc-* /
-   .card / .src-seg-btn 规则；E2E 钩子与 DOM 顺序不动。页根声明
-   container-type，窄容器用容器查询折行（侧栏折叠也会改变内容宽，比视口
-   媒体查询贴切） ===== */
+   .card / .src-seg-btn 规则；E2E 钩子与 DOM 顺序不动（进度条仅移出 hero
+   列，仍在 data-plan-round 内）。页根声明 container-type，窄容器用容器
+   查询折行（侧栏折叠也会改变内容宽，比视口媒体查询贴切） ===== */
 .dca-plan-page { container-type: inline-size; display: flex; flex-direction: column; gap: 14px; }
 .dca-plan-page .mono { font-variant-numeric: tabular-nums; }
 
 /* ① 页头：标题 + 计划摘要（只读）+ 页级操作；下方细线把页头与内容分界 */
 .dca-plan-page .ps-head { flex-wrap: wrap; align-items: center; row-gap: 12px; margin-bottom: 0; padding-bottom: 16px; border-bottom: 1px solid var(--card-border-color); }
 .dca-plan-page .ps-head .h1 { min-width: 0; }
-.ps-summary { display: block; margin-top: 6px; font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--fg-2); }
-/* 基金名加重——摘要行里唯一要认出的实体 */
+.ps-summary { display: block; margin-top: 8px; font-size: 13px; font-weight: 400; line-height: 1.6; color: var(--fg-2); }
+/* 七十一轮：摘要拆两行——上行「基金 · 方式」（唯一要认出的实体），下行参数
+   链（基础/扣款日/止盈/起投/数据截至），一条 8 段「·」长链不再挤单行 */
+.ps-summary-line { display: block; }
+.ps-summary-line + .ps-summary-line { margin-top: 2px; }
+/* 基金名加重 */
 .ps-summary b.ps-summary-fund { font-weight: 600; color: var(--fg); }
 .ps-summary-meta { color: #6f6f6f; }
 
@@ -8394,20 +8408,22 @@ body {
    纵向排布 */
 .ps-zone { display: flex; flex-direction: column; gap: 14px; margin-top: 10px; }
 
-/* 折叠条（七十轮）：主卡之外的一切（买卖记录 / 规则与口径 / 历史参考与
-   研究）默认收起为一行——标题 + 摘要 + CSS 箭头，与主卡「数据详情」抽屉
-   同一开合语言；展开后区内卡片压平（去边框底色，卡间细线分隔），不出现
-   卡中卡。默认首屏只剩主卡一个视觉焦点 */
-.ps-fold { background: var(--card-bg); border: 1px solid var(--card-border-color); border-radius: var(--card-radius); }
-.ps-fold-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 12px 16px; font-size: 13px; cursor: pointer; list-style: none; }
+/* 折叠条（七十轮收拢、七十一轮去框）：主卡之外的一切（买卖记录 / 规则与
+   口径 / 历史参考与研究）默认收起为一行手风琴——无卡框无底色，文字贴页面
+   左缘，每条只留一条下缘细线收界；标题升 14px 补足失去卡框后的存在感。
+   主卡成为首屏唯一白卡，从属内容退为「一行可展开」；展开后区内卡片压平
+   （去边框底色，卡间细线分隔），不出现卡中卡 */
+.ps-fold { background: transparent; border: 0; border-bottom: 1px solid var(--card-border-color); border-radius: 0; box-shadow: none; backdrop-filter: none; }
+.ps-fold:not([open]):hover { background: var(--nav-hover-bg); }
+.ps-fold-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 14px 16px 14px 0; font-size: 14px; cursor: pointer; list-style: none; }
 .ps-fold-summary::-webkit-details-marker { display: none; }
-.ps-fold-summary::before { content: ''; flex: none; width: 6px; height: 6px; margin-left: 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
+.ps-fold-summary::before { content: ''; flex: none; width: 6px; height: 6px; margin-right: 8px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
 .ps-fold-summary:hover { color: var(--fg); background: var(--nav-hover-bg); }
 .ps-fold[open] .ps-fold-summary { border-bottom: 1px solid var(--card-border-color); }
 .ps-fold[open] .ps-fold-summary::before { transform: rotate(45deg); }
-.ps-fold-title { font-size: 13px; font-weight: 600; color: var(--fg); }
+.ps-fold-title { font-size: 14px; font-weight: 600; color: var(--fg); }
 .ps-fold-meta { font-size: 12px; font-weight: 400; color: #6f6f6f; }
-.ps-fold-body { padding: 0; }
+.ps-fold-body { padding: 0 0 2px; }
 /* 折叠区内已展开的卡片压平：去自身边框底色阴影，两张卡之间用细线分隔 */
 .ps-fold-body > .ps-card { border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; }
 .ps-fold-body > .ps-card + .ps-card { border-top: 1px solid var(--card-border-color); }
@@ -8473,45 +8489,57 @@ body {
 .ps-inline-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 10px; font-size: 14px; font-weight: 600; color: var(--fg); }
 .ps-inline-head .ps-card-meta { margin-left: 0; }
 
-/* 主卡（六十八轮）：当前这一轮 + 本期行动合并——纯白卡，无渐变无彩底；
-   卡内只用「细线 + 留白」分三段，唯一色彩焦点是行动区的主题色键值 */
+/* 主卡（六十八轮合并、七十一轮重排）：当前这一轮 + 本期行动——纯白卡，
+   首屏唯一白卡；卡内「细线 + 留白」分三段，唯一色彩焦点是行动区主题色键值
+   与全宽止盈进度条 */
 .ps-main-card { background: var(--card-bg); }
-.ps-round { padding: 20px 20px 18px; }
-.ps-action { padding: 16px 20px 18px; border-top: 1px solid var(--card-border-color); }
+.ps-round { padding: 22px 24px 20px; }
+.ps-action { padding: 18px 24px 20px; border-top: 1px solid var(--card-border-color); }
 
-/* 当前这一轮：左侧浮盈主数 + 距止盈线进度刻度，右侧核心两格（顶边对齐） */
-.ps-round-body { display: flex; align-items: stretch; gap: 28px; }
-.ps-hero { flex: 0 0 300px; padding-right: 28px; border-right: 1px solid var(--card-border-color); }
+/* 区段标签（当前这一轮 / 本期行动）：卡内两段共用的骨架行 */
+.ps-zone-label { margin-bottom: 16px; font-size: 12px; font-weight: 600; letter-spacing: .05em; color: #6f6f6f; }
+
+/* 当前这一轮（七十一轮）：三格共享一行 5:4:4、细竖线分隔——44px 主数与
+   两个 16px 核心格同一水平带，消除旧版「300px 窄列 + 右侧两格拉到两端」
+   的中部空白；进度条移到下方横贯全卡（E2E 无进度条断言，DOM 可移动） */
+.ps-round-body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) minmax(0, 4fr); align-items: start; }
+.ps-round-body > .ps-cell { min-width: 0; padding-right: 24px; }
+.ps-round-body > .ps-cell + .ps-cell { padding-left: 24px; border-left: 1px solid var(--card-border-color); }
+.ps-hero { padding-right: 24px; }
 .dca-plan-page .ps-hero .dc-label { font-size: 13px; }
 .dca-plan-page .ps-hero .dc-value { margin-top: 10px; font-size: 44px; line-height: 1.05; font-weight: 700; }
 .dca-plan-page .ps-hero .chg-up { color: var(--dot-down); }   /* 红涨（同 .dca-matrix 口径） */
 .dca-plan-page .ps-hero .chg-down { color: var(--dot-up); }   /* 绿跌 */
 .dca-plan-page .ps-hero .ps-na { font-size: 22px; font-weight: 400; color: var(--fg-3); }   /* 无持仓占位：44px 的「—」像一条粗线 */
-.dca-plan-page .ps-round-body .ps-cells { flex: 1 1 0; min-width: 0; }
-.ps-tp-track { position: relative; height: 8px; margin-top: 18px; border-radius: 1px; background: var(--bar-track); overflow: hidden; }
+/* 两个 16px 格与 44px 主数同行：值行下沉对齐主数视觉中心，不留突兀落差 */
+.ps-round-body > .ps-cell:not(.ps-hero) .dc-value { margin-top: 16px; }
+.ps-round-body > .ps-cell:not(.ps-hero) .ps-hint { margin-top: 6px; }
+/* 止盈进度（全宽一条）：0% 回本 → 止盈线，两端刻度 */
+.ps-tp-track { position: relative; height: 6px; margin-top: 22px; border-radius: 1px; background: var(--bar-track); overflow: hidden; }
 .ps-tp-fill { display: block; width: 100%; height: 100%; background: var(--accent); transform: scaleX(var(--tp-p, 0)); transform-origin: left center; transition: transform .3s ease; }
 .ps-tp-ends { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; color: #6f6f6f; }
 
 /* 数据详情抽屉（六十七轮起）：次级数据默认折叠——首屏只剩主数与行动；
-   折叠态与「规则口径」details 同语言（CSS 画箭头） */
+   折叠态与页面级手风琴同语言（CSS 画箭头），行内缩进随主卡 24px 内边距 */
 .ps-drawer { border-top: 1px solid var(--card-border-color); }
-.ps-drawer-summary { display: flex; align-items: center; gap: 8px; padding: 11px 20px; font-size: 13px; font-weight: 600; color: var(--fg-2); cursor: pointer; list-style: none; }
+.ps-drawer-summary { display: flex; align-items: center; gap: 8px; padding: 13px 24px; font-size: 14px; font-weight: 600; color: var(--fg-2); cursor: pointer; list-style: none; }
 .ps-drawer-summary::-webkit-details-marker { display: none; }
-.ps-drawer-summary::before { content: ''; flex: none; width: 6px; height: 6px; margin-left: 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
+.ps-drawer-summary::before { content: ''; flex: none; width: 6px; height: 6px; margin-right: 8px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
 .ps-drawer-summary:hover { color: var(--fg); background: var(--nav-hover-bg); }
 .ps-drawer[open] .ps-drawer-summary { border-bottom: 1px solid var(--card-border-color); }
 .ps-drawer[open] .ps-drawer-summary::before { transform: rotate(45deg); }
 .ps-drawer-meta { font-size: 12px; font-weight: 400; color: #6f6f6f; }
-.ps-drawer-body { padding: 14px 20px 16px; }
+.ps-drawer-body { padding: 14px 24px 16px; }
 .ps-drawer-body .ps-cells { margin-top: 0; gap: 12px 24px; }
 .ps-drawer-body .ps-anchors { margin-top: 14px; }
 
-/* 本期行动（六十八轮）：去蓝盒与左缘条——细线分区 + 小节标签；主键值行
-   （20px，金额为主题色唯一蓝色焦点），下方一行灰调紧凑参考（ps-dimrow） */
+/* 本期行动（六十八轮）：细线分区 + 区段标签；主键值行（20px，金额为主题色
+   唯一蓝色焦点），下方一行灰调紧凑参考（ps-dimrow）。七十一轮：格子改
+   「定宽靠左」不再拉伸全宽——行动是两三个具体数，不是满幅表格 */
 .ps-action-panel { padding: 0; background: transparent; }
-.ps-action-label { margin-bottom: 14px; font-size: 12px; font-weight: 600; letter-spacing: .05em; color: #6f6f6f; }
-.ps-action-panel .ps-cells { gap: 16px 32px; }
-.ps-action .ps-dimrow { margin-top: 4px; }
+.ps-action-panel .ps-cells { gap: 16px 64px; grid-template-columns: repeat(2, minmax(200px, 320px)); justify-content: start; }
+.ps-action-panel .ps-cells-3 { grid-template-columns: repeat(3, minmax(180px, 300px)); }
+.ps-action .ps-dimrow { margin-top: 6px; }
 .ps-action .ps-dimrow .dc-label { font-size: 13px; color: var(--fg-2); }
 .ps-done { color: #198038; }
 
@@ -8539,8 +8567,9 @@ body {
 }
 .dca-plan-page .detail-btn:hover { background: #e0e0e0; color: var(--fg); border-color: transparent; }
 
-/* 止盈策略对比：结论前置为浅灰行内提示（六十八轮去蓝块）；策略定义默认折叠 */
-.ps-conclusion { margin: 0; padding: 10px 14px; font-size: 13px; line-height: 1.6; color: var(--fg); background: #f4f4f4; border-left: 0; }
+/* 止盈策略对比：结论前置为灰字正文（七十一轮去灰块，卡内不再有底色块）；
+   策略定义默认折叠 */
+.ps-conclusion { margin: 0; padding: 0; font-size: 13px; line-height: 1.7; color: var(--fg-2); background: transparent; border-left: 0; }
 .ps-details { margin-top: 10px; font-size: 13px; }
 .ps-details summary { color: var(--accent); cursor: pointer; }
 .ps-details summary:hover { text-decoration: underline; }
@@ -8576,19 +8605,22 @@ body {
   .dca-plan-page .ps-cells-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container (max-width: 860px) {
-  .ps-round-body { flex-direction: column; align-items: stretch; gap: 16px; }
-  .ps-hero { flex: none; padding: 0 0 16px; border-right: 0; border-bottom: 1px solid var(--card-border-color); }
+  /* 当前轮三格改竖排：竖线转横线，进度条仍全宽 */
+  .ps-round-body { grid-template-columns: 1fr; gap: 14px; }
+  .ps-round-body > .ps-cell { padding: 0; }
+  .ps-round-body > .ps-cell + .ps-cell { padding: 14px 0 0; border-left: 0; border-top: 1px solid var(--card-border-color); }
   .dca-plan-page .ps-cells-3, .dca-plan-page .ps-cells-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ps-round { padding: 16px 16px 12px; }
-  .ps-action { padding: 12px 16px 14px; }
-  .ps-drawer-summary { padding: 11px 16px; }
-  .ps-fold-summary { padding: 11px 16px; }
+  .ps-round { padding: 18px 16px 16px; }
+  .ps-action { padding: 14px 16px 16px; }
+  .ps-drawer-summary { padding: 12px 16px; }
   .ps-drawer-body { padding: 14px 16px 14px; }
 }
 @container (max-width: 560px) {
   .dca-plan-page .ps-cells-2 { grid-template-columns: 1fr; }
   .dca-plan-page .ps-cells-3, .dca-plan-page .ps-cells-4,
   .dca-plan-page .ps-cells-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ps-action-panel .ps-cells { grid-template-columns: 1fr; gap: 14px; }
+  .ps-action-panel .ps-cells-3 { grid-template-columns: 1fr; }
   .dca-plan-page .ps-tp-table .p-datatable-tbody > tr > td:first-child { min-width: 124px; }
   .ps-card-body { padding: 14px 12px; }
   .ps-ref-card .ps-card-body { padding: 14px 12px; }

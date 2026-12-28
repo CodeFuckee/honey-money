@@ -1856,8 +1856,10 @@ class TestDcaPlanLayout:
 
         page.route("**/api/funds/dca/plan*", plan_handler)
         hero = page.locator("[data-plan-round] .ps-hero")
+        # 七十一轮：进度条移出 hero 窄列、横贯全卡——挂在 data-plan-round 层
+        rnd = page.locator("[data-plan-round]")
         # 填充比例写在自定义属性 --tp-p（0~1）上，经 scaleX 绘制（过渡不触发布局）
-        fill = hero.locator(".ps-tp-fill")
+        fill = rnd.locator(".ps-tp-fill")
 
         def ratio():
             return fill.evaluate("e => parseFloat(e.style.getPropertyValue('--tp-p'))")
@@ -1868,7 +1870,7 @@ class TestDcaPlanLayout:
         expect(fill).to_have_css("transform", re.compile(r"^matrix\("))
         got = ratio()
         assert abs(got - 0.25) < 1e-9, got
-        assert "20%" in hero.locator(".ps-tp-ends").inner_text()
+        assert "20%" in rnd.locator(".ps-tp-ends").inner_text()
         # 浮亏 → 钳到 0（不是负数）
         state["profit_rate"] = -0.0072
         _open_plan(page, frontend_port)
@@ -2052,9 +2054,16 @@ class TestDcaPlanLayout:
                                                        mock_plan_full,
                                                        mock_tp_compare):
         """E2E-542：容器查询按页根内容宽折行——1600 宽（内容宽 1304）对比表并排、
-        当前轮左右排；1280 宽（内容宽 984）对比表上下叠放、当前轮仍左右排；
-        1100 宽（内容宽 804）当前轮上下排；390 宽（手机）单列且无横向溢出。"""
+        当前轮三格同一行；1280 宽（内容宽 984）对比表上下叠放、当前轮仍同一行；
+        1100 宽（内容宽 804）当前轮三格竖排；390 宽（手机）单列且无横向溢出。
+        （七十一轮：当前轮从 flex 改 3 列 grid，折行断言改为 grid 轨道数。）"""
         _, frontend_port = servers
+        round_body = page.locator(".ps-round-body")
+
+        def grid_cols():
+            return round_body.evaluate(
+                "e => getComputedStyle(e).gridTemplateColumns.split(' ').length")
+
         page.set_viewport_size({"width": 1600, "height": 900})
         _open_plan(page, frontend_port)
         page.locator("[data-plan-research] > summary").click()   # 七十轮：研究收进折叠区
@@ -2064,24 +2073,27 @@ class TestDcaPlanLayout:
         assert abs(y1 - y0) < 2, (y0, y1)                     # 并排：顶边同高
         assert (tables.nth(1).bounding_box()["x"]
                 > tables.nth(0).bounding_box()["x"])
-        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "row")
+        assert grid_cols() == 3, grid_cols()                  # 三格共享一行
         y_hero = page.locator(".ps-round-body .ps-hero").bounding_box()["y"]
-        y_cells = page.locator(".ps-round-body .ps-cells").bounding_box()["y"]
-        assert abs(y_hero - y_cells) < 2, (y_hero, y_cells)
+        y_gap = round_body.locator("> .ps-cell").nth(1).bounding_box()["y"]
+        assert abs(y_hero - y_gap) < 2, (y_hero, y_gap)
 
         page.set_viewport_size({"width": 1280, "height": 900})
         page.wait_for_timeout(300)
         assert (tables.nth(1).bounding_box()["y"]
                 > tables.nth(0).bounding_box()["y"] + 100)    # 叠放
-        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "row")
+        assert grid_cols() == 3, grid_cols()
 
         page.set_viewport_size({"width": 1100, "height": 900})
         page.wait_for_timeout(300)
-        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "column")
+        assert grid_cols() == 1, grid_cols()                  # 三格竖排
+        y_hero = page.locator(".ps-round-body .ps-hero").bounding_box()["y"]
+        y_gap = round_body.locator("> .ps-cell").nth(1).bounding_box()["y"]
+        assert y_gap > y_hero + 50, (y_hero, y_gap)
 
         page.set_viewport_size({"width": 390, "height": 844})
         page.wait_for_timeout(300)
-        expect(page.locator(".ps-round-body")).to_have_css("flex-direction", "column")
+        assert grid_cols() == 1, grid_cols()
         assert page.evaluate(
             "() => { const c = document.querySelector('.content');"
             " return c.scrollWidth <= c.clientWidth + 1 }"), "手机宽出现横向溢出"
